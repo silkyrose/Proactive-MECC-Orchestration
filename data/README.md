@@ -1,9 +1,17 @@
 # Data reproduction
 
-The full Alibaba Cluster Trace v2018 is intentionally not committed because the local copy is about 9.4 GiB and contains files far above GitHub's ordinary per-file limit.
+The repository already contains the small processed inputs used by the paper under `data/processed/`. The complete raw trace is not duplicated because Alibaba maintains the large original distribution.
 
-1. Download `batch_task.csv` from the official Alibaba Cluster Trace Program.
-2. Run:
+Only `batch_task.csv` is required. Download Alibaba's official `batch_task.tar.gz` (approximately 125 MiB compressed) using the release script documented at <https://github.com/alibaba/clusterdata/tree/master/cluster-trace-v2018>:
+
+```bash
+git clone --depth 1 https://github.com/alibaba/clusterdata.git
+cd clusterdata/cluster-trace-v2018
+bash fetchData.sh
+tar -xzf data/batch_task.tar.gz
+```
+
+Alibaba publishes SHA-256 `7c4b32361bd1ec2083647a8f52a6854a03bc125ca5c202652316c499fbf978c6` for `batch_task.tar.gz`. Then run:
 
 ```bash
 python scripts/preprocess_alibaba_2018.py --raw /path/to/batch_task.csv --output data/processed
