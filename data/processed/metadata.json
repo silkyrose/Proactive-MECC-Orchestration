@@ -1,0 +1,25 @@
+{
+  "raw_file": "batch_task.csv",
+  "raw_size_bytes": 802261444,
+  "raw_sha256": "6346b0726c6e10466a585c67645af807b425b5be091caf410f5e1aff41a270bc",
+  "selected_rows": 10000,
+  "retained_dag_rows": 8345,
+  "workflow_count": 2232,
+  "arrival_bins": 100,
+  "arrival_interval": [
+    86207,
+    691171
+  ],
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ]
+}
