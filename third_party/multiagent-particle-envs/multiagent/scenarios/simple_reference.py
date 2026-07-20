@@ -30,6 +30,8 @@ class Scenario(BaseScenario):
         world.cloud_capacity = DEFAULT_CLOUD_CAPACITY
         world.workflow_phase = 'train'
         world.workflow_episode_index = 0
+        world.workflow_seed = 11
+        world.period_actual_demand = DEFAULT_EDGE_CAPACITY
         world.workflow_train_start = 0
         world.workflow_train_end = 8000
         world.workflow_eval_start = 8000
@@ -82,6 +84,15 @@ class Scenario(BaseScenario):
         offset_span = max(available - records_per_episode + 1, 1)
         basic_index = range_start + (episode_index * records_per_episode) % offset_span
         world.workflow_episode_index = episode_index + 1
+        phase_offset = 1000000 if phase == 'eval' else 0
+        deadline_rng = np.random.RandomState(
+            int(getattr(world, 'workflow_seed', 11)) + phase_offset + episode_index
+        )
+        period_actual_demand = float(getattr(
+            world, 'period_actual_demand', DEFAULT_EDGE_CAPACITY
+        ))
+        if not np.isfinite(period_actual_demand) or period_actual_demand <= 0.0:
+            raise ValueError('period_actual_demand must be finite and positive')
 
         for agent in world.agents:
             agent.jobs = []
@@ -100,7 +111,7 @@ class Scenario(BaseScenario):
                 job.trace_record_index = int(basic_index + j)
                 job.trace_startindex = int(row['startindex']) if 'startindex' in row else -1
                 job.trace_endindex = int(row['endindex']) if 'endindex' in row else -1
-                job.deadline = np.random.uniform(1.0, 3.0)  # milliseconds
+                job.deadline = deadline_rng.uniform(1.0, 3.0)  # milliseconds
                 job.agentid = agent.id
                 job.o_agentid = agent.id
                 agent.jobs.append(job)
@@ -108,6 +119,15 @@ class Scenario(BaseScenario):
                 agent.a_lambda += job.instnum
 
             basic_index += WORKFLOWS_PER_AGENT
+            # Preserve the five trace-derived workflow proportions while
+            # aligning execution demand with the same macro period used by
+            # the provisioning input. Forecast values never enter this step.
+            agent.base_trace_lambda = float(agent.a_lambda)
+            scale = period_actual_demand / max(agent.base_trace_lambda, 1e-12)
+            for job in agent.jobs:
+                job.base_instnum = float(job.instnum)
+                job.instnum = float(job.instnum * scale)
+            agent.a_lambda = float(sum(job.instnum for job in agent.jobs))
             agent.state.c = np.zeros(world.dim_c)
             agent.cpu = 96.0 * agent.machinenum
             agent.memory = 100.0 * agent.machinenum
@@ -215,6 +235,9 @@ class Scenario(BaseScenario):
             'latency': float(getattr(agent, 'latency', 0.0)),
             'load': float(getattr(agent, 'load_ratio', 0.0)),
             'a_lambda': float(getattr(agent, 'a_lambda', 0.0)),
+            'period_actual_demand': float(getattr(
+                world, 'period_actual_demand', 0.0)),
+            'base_trace_lambda': float(getattr(agent, 'base_trace_lambda', 0.0)),
             'raw_u': float(getattr(agent, 'u', 0.0)),
             'capacity_ceiling': float(getattr(world, 'cloud_capacity', DEFAULT_CLOUD_CAPACITY)
                                       if agent.is_cloud else

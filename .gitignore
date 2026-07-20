@@ -18,3 +18,5 @@ machine_usage.csv
 batch_task.csv
 batch_instance.csv
 DAGAnalysis.csv
+results/protocol_v4/
+results/smoke_v4/

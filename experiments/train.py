@@ -7,9 +7,15 @@ import tensorflow.compat.v1 as tf
 import time
 import pickle
 import os
+import subprocess
 
 import pandas as pd
 from pathlib import Path
+from aligned_protocol import (
+    PROTOCOL_VERSION,
+    build_protocol_inputs,
+    load_protocol_inputs,
+)
 
 
 import matplotlib.pyplot as plt
@@ -81,8 +87,16 @@ def parse_args():
     parser.add_argument("--ppo-entropy-coef", type=float, default=0.01)
     parser.add_argument("--gae-lambda", type=float, default=0.95)
     parser.add_argument("--warmup-steps", type=int, default=10000)
+    parser.add_argument("--evaluation-periods", type=int, default=144,
+                        help="held-out periods to evaluate; formal runs use 144")
     parser.add_argument("--forecast-input", type=str, default=None,
                         help="path to the released aggregate demand series")
+    parser.add_argument("--macro-window", type=int, default=6,
+                        help="causal rolling window used for macro demand")
+    parser.add_argument("--forecast-lag", type=int, default=24,
+                        help="lag order of the frozen ridge AR forecast")
+    parser.add_argument("--mc-samples", type=int, default=2000,
+                        help="Poisson samples per period in provisioning")
     return parser.parse_args()
 
 # ==========================================================
@@ -306,61 +320,44 @@ def resolve_forecast_path(file_path=None):
         'released forecast input not found; pass --forecast-input explicitly')
 
 
-def get_mc_forecast_data(file_path=None, periods=288, freq='10min', cache_path=None):
-    """Create deterministic forecast and Monte-Carlo provisioning inputs.
-
-    The Poisson samples are used only in the provisioning layer.  Workflow
-    execution continues to use MAjobinput.csv in the environment.
-    """
+def get_aligned_protocol(file_path=None, periods=288, cache_path=None,
+                         lag=24, macro_window=6, mc_samples=2000,
+                         edge_capacity_ceiling=1500.0):
+    """Load or create the frozen, causal provisioning/execution inputs."""
     if cache_path and os.path.exists(cache_path):
-        cached = np.load(cache_path)
-        return cached['forecast'].tolist(), cached['provisioning'].tolist()
+        protocol = load_protocol_inputs(Path(cache_path))
+        expected = {
+            'causal_macro_window': int(macro_window),
+            'target_periods': int(periods),
+            'mc_samples': int(mc_samples),
+        }
+        for key, value in expected.items():
+            if protocol.metadata.get(key) != value:
+                raise ValueError(
+                    'cached protocol mismatch for %s: %r != %r'
+                    % (key, protocol.metadata.get(key), value)
+                )
+        expected_model = 'ridge AR(%d), fixed pre-target fit' % int(lag)
+        if protocol.metadata.get('forecast_model') != expected_model:
+            raise ValueError('cached protocol forecast model mismatch')
+        if not np.isclose(
+            float(protocol.metadata.get('edge_capacity_ceiling', np.nan)),
+            float(edge_capacity_ceiling),
+        ):
+            raise ValueError('cached protocol capacity ceiling mismatch')
+        return protocol
 
-    file_path = resolve_forecast_path(file_path)
-    data = pd.read_csv(str(file_path))
-    if data.shape[1] < 2:
-        raise ValueError('lambda trace must contain an index and a load column')
-    values = pd.to_numeric(data.iloc[:, 1], errors='coerce').interpolate().bfill().ffill()
-    series = values.astype(float).to_numpy()
-    # Deterministic autoregressive forecast used identically by every method.
-    lag = 24
-    design = []
-    targets = []
-    for index in range(lag, len(series)):
-        design.append(np.r_[1.0, series[index - lag:index]])
-        targets.append(series[index])
-    design = np.asarray(design, dtype=np.float64)
-    targets = np.asarray(targets, dtype=np.float64)
-    ridge = 1e-3 * np.eye(design.shape[1])
-    ridge[0, 0] = 0.0
-    coefficients = np.linalg.solve(design.T.dot(design) + ridge,
-                                   design.T.dot(targets))
-    history = series.tolist()
-    forecast_values = []
-    for _ in range(periods):
-        features = np.r_[1.0, history[-lag:]]
-        prediction = float(np.dot(features, coefficients))
-        prediction = float(np.clip(prediction, 0.1, 2.0 * np.max(series)))
-        forecast_values.append(prediction)
-        history.append(prediction)
-    forecast_load = np.asarray(forecast_values, dtype=np.float64)
-
-    # Newsvendor optimum estimated from a fixed Poisson Monte-Carlo sample.
-    # profit(u,d) = 300 min(u,d) - 10u, so the critical fractile is 29/30.
-    rng = np.random.RandomState(20260719)
-    critical_fractile = 29.0 / 30.0
-    provisioning = []
-    for expected_load in forecast_load:
-        demand_samples = rng.poisson(expected_load, size=2000)
-        provisioning.append(max(1, int(np.ceil(np.quantile(
-            demand_samples, critical_fractile)))))
-    provisioning = np.asarray(provisioning, dtype=np.float32)
-
+    protocol = build_protocol_inputs(
+        resolve_forecast_path(file_path),
+        periods=periods,
+        lag=lag,
+        macro_window=macro_window,
+        mc_samples=mc_samples,
+        edge_capacity_ceiling=edge_capacity_ceiling,
+    )
     if cache_path:
-        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-        np.savez(cache_path, forecast=forecast_load.astype(np.float32),
-                 provisioning=provisioning)
-    return forecast_load.tolist(), provisioning.tolist()
+        protocol.save(Path(cache_path))
+    return protocol
 
 
 def plot_curves(rewards, d1_values, arglist):
@@ -472,31 +469,87 @@ def get_trainers(env, num_adversaries, obs_shape_n, arglist):
 # 3. 训练主循环
 # ==========================================================
 
-def evaluate_policy(env, scenario, trainers, arglist, forecast_values,
-                    mc_values, forecast_capacities):
+def install_period_inputs(world, actual_demand, forecast_demand,
+                          forecast_capacity, mc_capacity):
+    """Install period-t inputs before reset constructs period-t workflows."""
+    world.period_actual_demand = float(actual_demand)
+    for agent in world.agents:
+        agent.d1 = 0.0
+        agent.forecast_load = float(forecast_demand)
+        agent.forecast_capacity = float(forecast_capacity)
+        agent.mc_suggested_u = float(np.clip(
+            mc_capacity, 1.0, world.edge_capacity_ceiling
+        ))
+
+
+def mechanism_metrics(world, selected_actions, executed_actions, info):
+    """Return observable effects of feasibility correction and provisioning."""
+    selected = np.concatenate([
+        np.asarray(action, dtype=np.int32).reshape(-1)
+        for action in selected_actions
+    ])
+    executed = np.concatenate([
+        np.asarray(action, dtype=np.int32).reshape(-1)
+        for action in executed_actions
+    ])
+    if selected.shape != executed.shape or len(executed) != len(world.jobs):
+        raise ValueError('selected/executed action vectors do not match workflows')
+
+    cloud_id = len(world.agents) - 1
+    workload = np.asarray(
+        [float(job.instnum) for job in world.jobs], dtype=np.float64
+    )
+    edge_info = info[:-1]
+    return {
+        'fallback_ratio': float(np.mean(selected != executed)),
+        'cloud_assignment_ratio': float(np.mean(executed == cloud_id)),
+        'cloud_workload_ratio': float(
+            np.sum(workload[executed == cloud_id]) / max(np.sum(workload), 1e-12)
+        ),
+        'overload_frequency': float(any(
+            item['load'] >= 1.0 for item in edge_info
+        )),
+        'mean_edge_capacity': float(np.mean([
+            item['raw_u'] for item in edge_info
+        ])),
+        'capacity_cost': float(10.0 * np.sum([
+            item['raw_u'] for item in edge_info
+        ])),
+        'mean_origin_workload': float(
+            np.sum(workload) / max(len(world.agents), 1)
+        ),
+    }
+
+
+def evaluate_policy(env, scenario, trainers, arglist, actual_values,
+                    forecast_values, mc_values, forecast_capacities):
     """Evaluate a frozen policy on held-out provisioning periods."""
-    metric_names = ['latency', 'd1', 'deadline_miss_ratio',
-                    'tardiness', 'reward']
+    metric_names = [
+        'latency', 'd1', 'deadline_miss_ratio', 'tardiness', 'reward',
+        'fallback_ratio', 'cloud_assignment_ratio', 'cloud_workload_ratio',
+        'overload_frequency', 'mean_edge_capacity', 'capacity_cost',
+        'mean_origin_workload',
+    ]
     episode_metrics = {name: [] for name in metric_names}
     env.world.workflow_phase = 'eval'
     env.world.workflow_episode_index = 0
 
     eval_rng = np.random.RandomState(arglist.seed + 100000)
     for period_index in range(len(forecast_values)):
-        env.reset()
-        for agent in env.world.agents:
-            agent.forecast_load = float(forecast_values[period_index])
-            agent.forecast_capacity = float(forecast_capacities[period_index])
-            agent.mc_suggested_u = float(np.clip(
-                mc_values[period_index], 1.0,
-                env.world.edge_capacity_ceiling))
-        observations = [scenario.observation(agent, env.world)
-                        for agent in env.world.agents]
+        install_period_inputs(
+            env.world,
+            actual_values[period_index],
+            forecast_values[period_index],
+            forecast_capacities[period_index],
+            mc_values[period_index],
+        )
+        observations = env.reset()
 
         latencies = []
         d1_values = []
         tardiness_values = []
         rewards = []
+        mechanism_values = {name: [] for name in metric_names[5:]}
         misses = 0
         deadlines = 0
         for _ in range(arglist.max_episode_len):
@@ -511,6 +564,14 @@ def evaluate_policy(env, scenario, trainers, arglist, forecast_values,
                            for trainer, obs in zip(trainers, observations)]
             observations, reward_n, _, info_n = env.step(actions)
             info = info_n['n']
+            step_mechanisms = mechanism_metrics(
+                env.world,
+                actions,
+                info_n.get('executed_action_n', actions),
+                info,
+            )
+            for name, value in step_mechanisms.items():
+                mechanism_values[name].append(value)
             max_latency = max(item['latency'] for item in info)
             total_capacity = max(sum(item['raw_u'] for item in info), 1.0)
             latencies.append(max_latency)
@@ -527,30 +588,54 @@ def evaluate_policy(env, scenario, trainers, arglist, forecast_values,
             float(misses / max(deadlines, 1)))
         episode_metrics['tardiness'].append(float(np.mean(tardiness_values)))
         episode_metrics['reward'].append(float(np.sum(rewards)))
+        for name, values in mechanism_values.items():
+            episode_metrics[name].append(float(np.mean(values)))
 
     summary = {}
     for name, values in episode_metrics.items():
         array = np.asarray(values, dtype=np.float64)
-        std = float(np.std(array, ddof=1)) if len(array) > 1 else 0.0
+        period_std = float(np.std(array, ddof=1)) if len(array) > 1 else 0.0
         summary[name] = {
             'mean': float(np.mean(array)),
-            'std': std,
-            'ci95_half_width': float(1.96 * std / np.sqrt(max(len(array), 1))),
+            'period_std': period_std,
             'n_periods': int(len(array)),
         }
+    evaluation_arrays = {
+        key: np.asarray(value) for key, value in episode_metrics.items()
+    }
+    evaluation_arrays.update({
+        'input_actual_demand': np.asarray(actual_values),
+        'input_forecast_demand': np.asarray(forecast_values),
+        'input_forecast_capacity': np.asarray(forecast_capacities),
+        'input_mc_capacity': np.asarray(mc_values),
+    })
     np.savez(os.path.join(arglist.plots_dir, 'evaluation_raw.npz'),
-             **{key: np.asarray(value) for key, value in episode_metrics.items()})
+             **evaluation_arrays)
     with open(os.path.join(arglist.plots_dir, 'evaluation_summary.json'),
               'w', encoding='utf-8') as stream:
         json.dump(summary, stream, indent=2)
     return summary
 
-def train(arglist, forecast_lambda, mc_provisioning):
+def train(arglist, protocol):
 
     random.seed(arglist.seed)
     np.random.seed(arglist.seed)
     tf.reset_default_graph()
     tf.set_random_seed(arglist.seed)
+    actual_demand = np.asarray(protocol.actual_demand, dtype=np.float64)
+    forecast_lambda = np.asarray(protocol.forecast_demand, dtype=np.float64)
+    mc_provisioning = np.asarray(protocol.mc_capacity, dtype=np.float64)
+    forecast_capacity = np.asarray(
+        protocol.forecast_capacity, dtype=np.float64
+    )
+    split_index = int(protocol.split_index)
+    if not (
+        len(actual_demand) == len(forecast_lambda) == len(mc_provisioning)
+        == len(forecast_capacity)
+    ):
+        raise ValueError('aligned protocol arrays must have identical lengths')
+    if split_index < 1 or split_index >= len(forecast_lambda):
+        raise ValueError('aligned protocol must contain train and evaluation periods')
     start_logging(arglist)
     process = psutil.Process(os.getpid())
     t_train_start = time.time()
@@ -564,6 +649,12 @@ def train(arglist, forecast_lambda, mc_provisioning):
     final_mem_history = []
     final_comm_history = []
     final_time_history = []
+    final_fallback_history = []
+    final_cloud_assignment_history = []
+    final_cloud_workload_history = []
+    final_overload_history = []
+    final_edge_capacity_history = []
+    final_capacity_cost_history = []
 
     # 周期缓冲区
     period_max_latencies = []
@@ -572,6 +663,12 @@ def train(arglist, forecast_lambda, mc_provisioning):
     period_memories = []
     period_comms = []
     period_times = []
+    period_fallback_ratios = []
+    period_cloud_assignment_ratios = []
+    period_cloud_workload_ratios = []
+    period_overload_frequencies = []
+    period_edge_capacities = []
+    period_capacity_costs = []
 
     config = tf.ConfigProto()
     config.gpu_options.allow_growth = True
@@ -602,26 +699,18 @@ def train(arglist, forecast_lambda, mc_provisioning):
         world.scheduler_type = getattr(arglist, 'scheduler', 'SUP')
         world.edge_capacity_ceiling = float(arglist.edge_capacity_ceiling)
         world.cloud_capacity = float(arglist.cloud_capacity)
-        clipped_mc = np.clip(np.asarray(mc_provisioning, dtype=np.float32),
-                             1.0, world.edge_capacity_ceiling)
-        # Fixed, deterministic-forecast and MC arms have the same mean edge budget.
-        world.fixed_edge_capacity = float(np.mean(clipped_mc))
-        raw_forecast = np.asarray(forecast_lambda, dtype=np.float32)
-        forecast_capacity = raw_forecast * (
-            world.fixed_edge_capacity / max(float(np.mean(raw_forecast)), 1.0))
-        forecast_capacity = np.clip(forecast_capacity, 1.0,
-                                    world.edge_capacity_ceiling)
-        split_index = len(forecast_lambda) // 2
-        if split_index < 1 or split_index >= len(forecast_lambda):
-            raise ValueError('forecast input must contain train and evaluation periods')
+        world.fixed_edge_capacity = float(protocol.fixed_capacity)
+        world.workflow_seed = int(arglist.seed)
         training_periods = split_index
-        for agent in world.agents:
-            agent.d1 = 0.0
-            agent.forecast_load = 0.0
-            agent.mc_suggested_u = 0.0
-            agent.forecast_capacity = world.fixed_edge_capacity
         world.workflow_phase = 'train'
         world.workflow_episode_index = 0
+        install_period_inputs(
+            world,
+            actual_demand[0],
+            forecast_lambda[0],
+            forecast_capacity[0],
+            mc_provisioning[0],
+        )
         scenario.reset_world(world)
         env = MultiAgentEnv(world, scenario.reset_world, scenario.reward,
                             scenario.observation, scenario.info)
@@ -653,7 +742,8 @@ def train(arglist, forecast_lambda, mc_provisioning):
         final_ep_ag_rewards = []
 
         saver = tf.train.Saver()
-        obs_n = env.reset()
+        obs_n = [scenario.observation(agent, world)
+                 for agent in env.world.agents]
         episode_step = 0
         train_step = 0
         t_start = time.time()
@@ -695,20 +785,20 @@ def train(arglist, forecast_lambda, mc_provisioning):
             # ==========================================================
             # 🌟 修复 1：提取当前 Episode 的宏观索引 (全局可用)
             # ==========================================================
-            curr_ep_idx = len(episode_rewards) % training_periods
+            curr_ep_idx = (len(episode_rewards) - 1) % training_periods
 
             # 仅在每个 Episode 的第 1 步更新环境的先验数据，并在接下来的 25 步内严格锁死
             if episode_step == 0:
                 stable_pred_lambda = forecast_lambda[curr_ep_idx]
                 stable_mc_u = mc_provisioning[curr_ep_idx]
                 stable_forecast_u = forecast_capacity[curr_ep_idx]
-
-                for agent in env.world.agents:
-                    agent.d1 = 0.0
-                    agent.forecast_load = stable_pred_lambda
-                    agent.forecast_capacity = float(stable_forecast_u)
-                    agent.mc_suggested_u = float(np.clip(
-                        stable_mc_u, 1.0, world.edge_capacity_ceiling))
+                install_period_inputs(
+                    world,
+                    actual_demand[curr_ep_idx],
+                    stable_pred_lambda,
+                    stable_forecast_u,
+                    stable_mc_u,
+                )
                 # Refresh observations after installing period-level inputs.
                 obs_n = [scenario.observation(item, world)
                          for item in env.world.agents]
@@ -745,6 +835,30 @@ def train(arglist, forecast_lambda, mc_provisioning):
 
             # 记录数据等指标...
             current_info = info_n['n']
+            step_mechanisms = mechanism_metrics(
+                world,
+                action_n,
+                info_n.get('executed_action_n', action_n),
+                current_info,
+            )
+            period_fallback_ratios.append(
+                step_mechanisms['fallback_ratio']
+            )
+            period_cloud_assignment_ratios.append(
+                step_mechanisms['cloud_assignment_ratio']
+            )
+            period_cloud_workload_ratios.append(
+                step_mechanisms['cloud_workload_ratio']
+            )
+            period_overload_frequencies.append(
+                step_mechanisms['overload_frequency']
+            )
+            period_edge_capacities.append(
+                step_mechanisms['mean_edge_capacity']
+            )
+            period_capacity_costs.append(
+                step_mechanisms['capacity_cost']
+            )
             latencies = [info['latency'] for info in current_info]
             actual_loads = [info['a_lambda'] for info in current_info]
             raw_u_actions = [info.get('raw_u', 0.0) for info in current_info]
@@ -814,8 +928,14 @@ def train(arglist, forecast_lambda, mc_provisioning):
                         # 兜底逻辑
                         loss = agent.update(trainers, train_step)
 
-                    if loss is not None:  # 🌟 修改 2：更安全的判断方式
-                        loss_history.append(loss[0])
+                    if loss is not None:
+                        loss_values = np.asarray(loss, dtype=np.float64).reshape(-1)
+                        if not np.all(np.isfinite(loss_values)):
+                            raise FloatingPointError(
+                                'non-finite %s loss at training step %d: %r'
+                                % (algo_name, train_step, loss)
+                            )
+                        loss_history.append(float(loss_values[0]))
 
 
             train_step += 1
@@ -847,6 +967,24 @@ def train(arglist, forecast_lambda, mc_provisioning):
                     final_mem_history.append(np.mean(period_memories))
                     final_comm_history.append(np.mean(period_comms))
                     final_time_history.append(np.mean(period_times))
+                    final_fallback_history.append(
+                        np.mean(period_fallback_ratios)
+                    )
+                    final_cloud_assignment_history.append(
+                        np.mean(period_cloud_assignment_ratios)
+                    )
+                    final_cloud_workload_history.append(
+                        np.mean(period_cloud_workload_ratios)
+                    )
+                    final_overload_history.append(
+                        np.mean(period_overload_frequencies)
+                    )
+                    final_edge_capacity_history.append(
+                        np.mean(period_edge_capacities)
+                    )
+                    final_capacity_cost_history.append(
+                        np.mean(period_capacity_costs)
+                    )
                     print(
                         "steps: {}, episodes: {}, mean reward: {:.2f}, D1: {:.6f}, AvgLat: {:.3f}ms, LR: {:.1e}, time: {}".format(
                             train_step,
@@ -862,7 +1000,13 @@ def train(arglist, forecast_lambda, mc_provisioning):
                     metric_map = {
                         'rewards': final_ep_rewards, 'd1': final_d1_history, 'latency': final_lat_history,
                         'tardiness': final_tar_history,  # <--- 【新增】将其加入保存字典
-                        'memory': final_mem_history, 'comm': final_comm_history, 'time': final_time_history
+                        'memory': final_mem_history, 'comm': final_comm_history, 'time': final_time_history,
+                        'fallback_ratio': final_fallback_history,
+                        'cloud_assignment_ratio': final_cloud_assignment_history,
+                        'cloud_workload_ratio': final_cloud_workload_history,
+                        'overload_frequency': final_overload_history,
+                        'mean_edge_capacity': final_edge_capacity_history,
+                        'capacity_cost': final_capacity_cost_history,
                     }
                     for key, data in metric_map.items():
                         with open(f"{arglist.plots_dir}{arglist.exp_name}_{arglist.mode}_{key}.pkl", 'wb') as f:
@@ -895,6 +1039,12 @@ def train(arglist, forecast_lambda, mc_provisioning):
                     period_max_latencies = []
                     period_d1_values = []
                     period_tardiness = []  # <--- 【新增重置】
+                    period_fallback_ratios = []
+                    period_cloud_assignment_ratios = []
+                    period_cloud_workload_ratios = []
+                    period_overload_frequencies = []
+                    period_edge_capacities = []
+                    period_capacity_costs = []
 
                     # 保存数据
                     with open(str(arglist.plots_dir) + 'loss_data.pkl', 'wb') as f:
@@ -906,16 +1056,31 @@ def train(arglist, forecast_lambda, mc_provisioning):
                     rew_file_name = str(arglist.plots_dir) + str(arglist.exp_name) + '_rewards.pkl'
                     with open(rew_file_name, 'wb') as fp:
                         pickle.dump(final_ep_rewards, fp)
+                    held_out_end = min(
+                        len(forecast_lambda),
+                        split_index + int(arglist.evaluation_periods),
+                    )
+                    if held_out_end <= split_index:
+                        raise ValueError('evaluation_periods must be positive')
                     evaluation = evaluate_policy(
                         env, scenario, trainers, arglist,
-                        np.asarray(forecast_lambda[split_index:]),
-                        np.asarray(mc_provisioning[split_index:]),
-                        np.asarray(forecast_capacity[split_index:]))
+                        np.asarray(actual_demand[split_index:held_out_end]),
+                        np.asarray(forecast_lambda[split_index:held_out_end]),
+                        np.asarray(mc_provisioning[split_index:held_out_end]),
+                        np.asarray(forecast_capacity[split_index:held_out_end]))
                     print('Held-out evaluation: %s' % json.dumps(evaluation))
                     plot_curves(final_ep_rewards, final_d1_history, arglist)
                     print('...Finished total of {} episodes.'.format(len(episode_rewards)))
                     break
 
+                next_ep_idx = len(episode_rewards) % training_periods
+                install_period_inputs(
+                    world,
+                    actual_demand[next_ep_idx],
+                    forecast_lambda[next_ep_idx],
+                    forecast_capacity[next_ep_idx],
+                    mc_provisioning[next_ep_idx],
+                )
                 obs_n = env.reset()
                 episode_step = 0
                 episode_rewards.append(0)
@@ -931,6 +1096,19 @@ def train(arglist, forecast_lambda, mc_provisioning):
 
 if __name__ == '__main__':
     args = parse_args()
+    repository_root = Path(__file__).resolve().parents[1]
+    try:
+        git_commit_sha = subprocess.check_output(
+            ['git', 'rev-parse', 'HEAD'], cwd=str(repository_root),
+            text=True,
+        ).strip()
+        git_worktree_dirty = bool(subprocess.check_output(
+            ['git', 'status', '--porcelain'], cwd=str(repository_root),
+            text=True,
+        ).strip())
+    except (OSError, subprocess.CalledProcessError):
+        git_commit_sha = 'unavailable'
+        git_worktree_dirty = None
     results_root = os.path.abspath(args.plots_dir)
     experiment_root = os.path.join(results_root, args.exp_name)
     intervention_suffix = '_no_fallback' if args.disable_reactive_fallback else ''
@@ -942,25 +1120,43 @@ if __name__ == '__main__':
     args.save_dir = os.path.join(run_dir, 'checkpoints')
 
     cache_path = os.path.join(experiment_root, 'provisioning_inputs.npz')
-    f_lambda, mc_u = get_mc_forecast_data(file_path=args.forecast_input, periods=288, cache_path=cache_path)
+    protocol = get_aligned_protocol(
+        file_path=args.forecast_input,
+        periods=288,
+        cache_path=cache_path,
+        lag=args.forecast_lag,
+        macro_window=args.macro_window,
+        mc_samples=args.mc_samples,
+        edge_capacity_ceiling=args.edge_capacity_ceiling,
+    )
+    with open(os.path.join(experiment_root, 'protocol_metadata.json'),
+              'w', encoding='utf-8') as stream:
+        json.dump(protocol.metadata, stream, indent=2, ensure_ascii=False)
     manifest = vars(args).copy()
     manifest.update({
         'action_encoding': '5 workflow destinations x 6 categorical choices',
+        'protocol_version': PROTOCOL_VERSION,
+        'git_commit_sha': git_commit_sha,
+        'git_worktree_dirty': git_worktree_dirty,
+        'protocol_metadata': protocol.metadata,
         'provisioning_cache': cache_path,
         'forecast_input': str(resolve_forecast_path(args.forecast_input)),
-        'forecast_periods': len(f_lambda),
-        'fixed_edge_capacity': float(np.mean(np.clip(
-            np.asarray(mc_u), 1.0, args.edge_capacity_ceiling))),
+        'forecast_periods': len(protocol.forecast_demand),
+        'fixed_edge_capacity': float(protocol.fixed_capacity),
         'training_steps': args.num_episodes * args.max_episode_len,
-        'reward_scaling_shared_by_all_algorithms': args.reward_scale,
+        'learner_reward_divisor': args.reward_scale,
+        'reported_reward': 'unscaled environment reward',
         'python_version': platform.python_version(),
         'tensorflow_version': tf.__version__,
         'numpy_version': np.__version__,
         'pandas_version': pd.__version__,
         'platform': platform.platform(),
         'visible_tensorflow_gpus': [item.name for item in tf.config.list_physical_devices('GPU')],
-        'train_periods': len(f_lambda) // 2,
-        'held_out_evaluation_periods': len(f_lambda) - len(f_lambda) // 2,
+        'train_periods': int(protocol.split_index),
+        'held_out_evaluation_periods': int(min(
+            args.evaluation_periods,
+            len(protocol.forecast_demand) - protocol.split_index,
+        )),
         'workflow_train_records': 'MAjobinput rows 0-7999',
         'workflow_evaluation_records': 'MAjobinput rows 8000-9999',
         'workflow_records_per_episode': 30,
@@ -978,9 +1174,10 @@ if __name__ == '__main__':
     })
     with open(os.path.join(run_dir, 'manifest.json'), 'w', encoding='utf-8') as stream:
         json.dump(manifest, stream, indent=2, ensure_ascii=False)
-    train(args, f_lambda, mc_u)
+    train(args, protocol)
     with open(os.path.join(run_dir, 'COMPLETED.json'), 'w',
               encoding='utf-8') as stream:
         json.dump({'status': 'complete', 'seed': args.seed,
-                   'algo': args.algo, 'mode': args.mode},
+                   'algo': args.algo, 'mode': args.mode,
+                   'protocol_version': PROTOCOL_VERSION},
                   stream, indent=2)
