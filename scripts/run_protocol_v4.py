@@ -165,6 +165,13 @@ def build_command(arm: Arm, seed: int, phase: str, experiment_name: str,
 
 def execute(command: list[str]) -> None:
     environment = os.environ.copy()
+    if os.name == "nt":
+        dll_directory = Path(sys.prefix) / "Library" / "bin"
+        if dll_directory.is_dir():
+            environment["PATH"] = (
+                str(dll_directory) + os.pathsep + environment.get("PATH", "")
+            )
+    environment.setdefault("TF_FORCE_GPU_ALLOW_GROWTH", "true")
     dependencies = [
         str(ROOT / "third_party" / "maddpg"),
         str(ROOT / "third_party" / "multiagent-particle-envs"),

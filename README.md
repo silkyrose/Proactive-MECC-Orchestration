@@ -30,7 +30,7 @@ The first 8,000 aggregate rows are training-only and rows 8,000–9,999 are eval
 
 ## Environment
 
-Retained runs use 64-bit Windows, Anaconda environment mm, Python 3.8.20, TensorFlow 2.10.0 in v1 compatibility mode, NumPy 1.22.4, pandas 2.0.3, and SciPy 1.7.3. TensorFlow reports no usable GPU for the retained runs.
+The formal protocol-v4 experiments use 64-bit Windows, a 13th Gen Intel Core i9-13900H host, and one NVIDIA GeForce RTX 4090 Laptop GPU. The software stack is Anaconda environment mm, Python 3.8.20, TensorFlow 2.10.0 in v1 compatibility mode, NumPy 1.22.4, pandas 2.0.3, and SciPy 1.7.3. On Windows, the protocol runner adds the environment's Library/bin directory to the child-process DLL path and enables per-process GPU memory growth. All compared methods use the same device configuration.
 
 ~~~bash
 pip install -r requirements.txt

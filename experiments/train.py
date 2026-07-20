@@ -1132,6 +1132,15 @@ if __name__ == '__main__':
     with open(os.path.join(experiment_root, 'protocol_metadata.json'),
               'w', encoding='utf-8') as stream:
         json.dump(protocol.metadata, stream, indent=2, ensure_ascii=False)
+    tensorflow_gpus = tf.config.list_physical_devices('GPU')
+    tensorflow_gpu_details = []
+    for gpu in tensorflow_gpus:
+        details = tf.config.experimental.get_device_details(gpu)
+        tensorflow_gpu_details.append({
+            'physical_device': gpu.name,
+            'device_name': details.get('device_name', ''),
+            'compute_capability': details.get('compute_capability'),
+        })
     manifest = vars(args).copy()
     manifest.update({
         'action_encoding': '5 workflow destinations x 6 categorical choices',
@@ -1151,7 +1160,10 @@ if __name__ == '__main__':
         'numpy_version': np.__version__,
         'pandas_version': pd.__version__,
         'platform': platform.platform(),
-        'visible_tensorflow_gpus': [item.name for item in tf.config.list_physical_devices('GPU')],
+        'visible_tensorflow_gpus': [item.name for item in tensorflow_gpus],
+        'tensorflow_gpu_details': tensorflow_gpu_details,
+        'tf_force_gpu_allow_growth': os.environ.get('TF_FORCE_GPU_ALLOW_GROWTH'),
+        'tf_deterministic_ops': os.environ.get('TF_DETERMINISTIC_OPS'),
         'train_periods': int(protocol.split_index),
         'held_out_evaluation_periods': int(min(
             args.evaluation_periods,
