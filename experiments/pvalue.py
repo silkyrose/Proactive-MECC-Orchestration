@@ -19,6 +19,7 @@ def load_d1_data(prefix, mode):
 
 
 if __name__ == '__main__':
+    # Historical tail-step diagnostic only; formal inference uses independent seed means.
     print("=" * 50)
     print("🚀 正在执行稳态尾部数据统计显著性检验 (Steady-State Tail Analysis)...")
     print("=" * 50)
@@ -26,16 +27,16 @@ if __name__ == '__main__':
     # 1. 加载 Proposed 架构数据 (MADDPG_SUP + full)
     proposed_d1_full = load_d1_data('MADDPG_SUP', 'full')
 
-    # 2. 加载 SOTA 1 纯强化学习基线 (MAPPO_SUP + pure)
-    # 或者您也可以改成 'Pred_MADDPG_SUP', 'pure' 来对比 SOTA 2
-    sota1_d1_full = load_d1_data('MAPPO_SUP', 'pure')
+    # 2. 加载原 MAPPO+SUP pure 内部控制
+    # 也可读取 'Pred_MADDPG_SUP', 'pure' 作为预测特征内部控制
+    baseline_d1 = load_d1_data('MAPPO_SUP', 'pure')
 
-    if proposed_d1_full is not None and sota1_d1_full is not None:
+    if proposed_d1_full is not None and baseline_d1 is not None:
         # 3. 截取稳态尾部数据 (最后 1/8 的数据，对应 7000~8000 episode 的收敛期)
         tail_length = max(10, len(proposed_d1_full) // 8)
 
         proposed_tail = proposed_d1_full[-tail_length:]
-        baseline_tail = sota1_d1_full[-tail_length:]
+        baseline_tail = baseline_d1[-tail_length:]
 
         # 4. 执行带有不等方差假设的双尾 t-检验 (Welch's t-test)
         t_stat, p_value = stats.ttest_ind(proposed_tail, baseline_tail, equal_var=False)

@@ -26,6 +26,15 @@ def make_update_exp(vals, target_vals):
     expression = tf.group(*expression)
     return U.function([], [], updates=[expression])
 
+def _action_features(pdtype, action):
+    """Use a non-ordinal one-hot representation inside every critic."""
+    if hasattr(pdtype, 'ncats'):
+        columns = tf.unstack(tf.cast(action, tf.int32), axis=-1)
+        one_hots = [tf.one_hot(column, int(ncat), dtype=tf.float32)
+                    for column, ncat in zip(columns, pdtype.ncats)]
+        return tf.concat(one_hots, axis=-1)
+    return tf.cast(action, tf.float32)
+
 #p_train主要为了建立actor p_func生成actor,  q_func生成Q critic
 # p_func 和 q_func都是由model: mple_model 传进来的，都是生成一个网络
 def p_train(make_obs_ph_n, act_space_n, p_index, p_func, q_func, optimizer, grad_norm_clipping=None, local_q_func=False, num_units=64, scope="trainer", reuse=None, lr_ph=None):
@@ -48,9 +57,14 @@ def p_train(make_obs_ph_n, act_space_n, p_index, p_func, q_func, optimizer, grad
 
         p_reg = tf.reduce_mean(tf.square(act_pd.flatparam()))
 
-        act_input_n = act_ph_n + []
-        act_input_n[p_index] = act_pd.sample()
-
+        act_input_n = [_action_features(pdtype, action)
+                       for pdtype, action in zip(act_pdtype_n, act_ph_n)]
+        # Hard indices are executed; the actor receives gradients through a
+        # straight-through Gumbel-softmax one-hot relaxation.
+        if hasattr(act_pd, 'sample_straight_through'):
+            act_input_n[p_index] = act_pd.sample_straight_through(temperature=1.0)
+        else:
+            act_input_n[p_index] = tf.cast(act_pd.sample(), tf.float32)
 
         # print("p_train begin concat")
         i = 0
@@ -62,9 +76,8 @@ def p_train(make_obs_ph_n, act_space_n, p_index, p_func, q_func, optimizer, grad
                 q_input = tf.concat([q_input, obs_ph], 1)
             i += 1
 
-        for act_ph in act_input_n:
-            act_ph = tf.to_float(act_ph, name="ToFloat")
-            q_input = tf.concat([q_input, act_ph], 1)
+        for act_input in act_input_n:
+            q_input = tf.concat([q_input, act_input], 1)
 
         # q_input = tf.concat(obs_ph_n + act_input_n, 1)
         if local_q_func:
@@ -89,6 +102,7 @@ def p_train(make_obs_ph_n, act_space_n, p_index, p_func, q_func, optimizer, grad
         # act函数立即执行
         act = U.function(inputs=[obs_ph_n[p_index]], outputs=act_sample)
         p_values = U.function([obs_ph_n[p_index]], p)
+        mode_act = U.function(inputs=[obs_ph_n[p_index]], outputs=act_pd.mode())
 
         # target network
         target_p = p_func(p_input, int(act_pdtype_n[p_index].param_shape()[0]), scope="target_p_func", num_units=num_units)
@@ -99,7 +113,7 @@ def p_train(make_obs_ph_n, act_space_n, p_index, p_func, q_func, optimizer, grad
         target_act_sample = act_pdtype_n[p_index].pdfromflat(target_p).sample()
         target_act = U.function(inputs=[obs_ph_n[p_index]], outputs=target_act_sample)
 
-        return act, train, update_target_p, {'p_values': p_values, 'target_act': target_act}
+        return act, train, update_target_p, {'p_values': p_values, 'target_act': target_act, 'mode_act': mode_act}
 
 def q_train(make_obs_ph_n, act_space_n, q_index, q_func, optimizer, grad_norm_clipping=None, local_q_func=False, scope="trainer", reuse=None, num_units=64, lr_ph=None):
     with tf.variable_scope(scope, reuse=reuse):
@@ -120,14 +134,15 @@ def q_train(make_obs_ph_n, act_space_n, q_index, q_func, optimizer, grad_norm_cl
                 q_input = tf.concat([q_input,obs_ph],1)
             i+=1
 
-        for act_ph in act_ph_n:
-            act_ph = tf.to_float(act_ph, name="ToFloat")
-            q_input = tf.concat([q_input, act_ph], 1)
+        act_input_n = [_action_features(pdtype, action)
+                       for pdtype, action in zip(act_pdtype_n, act_ph_n)]
+        for act_input in act_input_n:
+            q_input = tf.concat([q_input, act_input], 1)
 
         # q_input = tf.concat(obs_ph_n + act_ph_n, 1)
         if local_q_func:
             # 🌟 修改 2：提前防御，将 Critic 的动作也强转
-            q_input = tf.concat([obs_ph_n[q_index], tf.cast(act_ph_n[q_index], tf.float32)], 1)
+            q_input = tf.concat([obs_ph_n[q_index], act_input_n[q_index]], 1)
         q = q_func(q_input, 1, scope="q_func", num_units=num_units)[:,0] #generate the critic??
         q_func_vars = U.scope_vars(U.absolute_scope_name("q_func"))
 
@@ -213,6 +228,9 @@ class MADDPGAgentTrainer(AgentTrainer):
     def action(self, obs):
         # print("entering maddpg agent trainer action")
         return self.act(obs[None])[0]
+
+    def deterministic_action(self, obs):
+        return self.p_debug['mode_act'](obs[None])[0]
 
     def experience(self, obs, act, rew, new_obs, done, terminal):
         # Store transition in the replay buffer.

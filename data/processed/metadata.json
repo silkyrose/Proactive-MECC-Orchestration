@@ -1,25 +1,41 @@
 {
-  "raw_file": "batch_task.csv",
-  "raw_size_bytes": 802261444,
-  "raw_sha256": "6346b0726c6e10466a585c67645af807b425b5be091caf410f5e1aff41a270bc",
-  "selected_rows": 10000,
-  "retained_dag_rows": 8345,
-  "workflow_count": 2232,
-  "arrival_bins": 100,
-  "arrival_interval": [
-    86207,
-    691171
-  ],
-  "seeds": [
-    0,
-    1,
-    2,
-    3,
-    4,
-    5,
-    6,
-    7,
-    8,
-    9
-  ]
+    "package_revision":  "reviewer_r3",
+    "aggregate_marl":  {
+                           "file":  "MAjobinput.csv",
+                           "rows":  10000,
+                           "sha256":  "B44CF865AF452C3C0F31F2DF94CEE5D2039B644AD4CA70880B9906E18F6D6667",
+                           "consumed_column":  "instnum",
+                           "train_rows":  "0-7999",
+                           "evaluation_rows":  "8000-9999",
+                           "training_q99":  8674.11,
+                           "scale":  0.25
+                       },
+    "forecast":  {
+                     "file":  "lambda.csv",
+                     "rows":  1980,
+                     "sha256":  "614FACD3E2066DB59F84996A86FE8B7FD783B9BB60D16A30D76FE19767691A66",
+                     "model":  "ridge AR(24)",
+                     "periods":  288
+                 },
+    "scheduling_metadata":  {
+                                "source":  "Alibaba Cluster Trace v2018 batch_task.csv",
+                                "selected_raw_rows":  10000,
+                                "retained_dag_rows":  8345,
+                                "workflow_count":  2232,
+                                "workflow_tasks_sha256":  "EF50F8E09E23C37F932991E41988782E3E8903571C55B5CC402F458A9DCE0486",
+                                "workflow_summary_sha256":  "89ED174A864C009F3A21E392279DFE521EBA2DDEB16ED570450DCD3B7B83A865",
+                                "note":  "separate scheduling layer; does not byte-regenerate aggregate MARL input"
+                            },
+    "seeds":  [
+                  11,
+                  23,
+                  37,
+                  41,
+                  53,
+                  67,
+                  79,
+                  83,
+                  97,
+                  109
+              ]
 }

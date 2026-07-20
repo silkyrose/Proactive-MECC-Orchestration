@@ -1,0 +1,6 @@
+{
+  "status": "complete",
+  "seed": 53,
+  "algo": "PRED_MADDPG",
+  "mode": "pure"
+}

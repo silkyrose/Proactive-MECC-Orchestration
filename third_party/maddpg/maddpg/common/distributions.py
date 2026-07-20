@@ -114,14 +114,32 @@ class MultiCategoricalPd(Pd):
         return self.flat
     def mode(self):
         return tf.cast(tf.stack([p.mode() for p in self.categoricals], axis=-1), tf.int32)
+    def logp(self, x):
+        return tf.add_n([p.logp(px) for p, px in zip(self.categoricals, tf.unstack(x, axis=-1))])
     def neglogp(self, x):
-        return tf.add_n([p.neglogp(px) for p, px in zip(self.categoricals, tf.unstack(x, axis=-1))])
+        return -self.logp(x)
     def kl(self, other):
         return tf.add_n([p.kl(q) for p, q in zip(self.categoricals, other.categoricals)])
     def entropy(self):
         return tf.add_n([p.entropy() for p in self.categoricals])
     def sample(self):
+        """Hard categorical indices used by environment execution."""
         return tf.cast(tf.stack([p.sample() for p in self.categoricals], axis=-1), tf.int32)
+
+    def sample_straight_through(self, temperature=1.0):
+        """Flat hard one-hot actions forward; Gumbel-softmax gradients backward."""
+        values = []
+        eps = 1e-20
+        for categorical in self.categoricals:
+            logits = categorical.logits
+            uniform = tf.random_uniform(tf.shape(logits), minval=eps, maxval=1.0)
+            gumbel = -tf.log(-tf.log(uniform))
+            soft = tf.nn.softmax((logits + gumbel) / temperature, axis=-1)
+            hard_index = tf.argmax(soft, axis=-1, output_type=tf.int32)
+            hard = tf.one_hot(hard_index, depth=int(logits.shape[-1]), dtype=tf.float32)
+            values.append(tf.stop_gradient(hard - soft) + soft)
+        return tf.concat(values, axis=-1)
+
     @classmethod
     def fromflat(cls, flat):
         raise NotImplementedError

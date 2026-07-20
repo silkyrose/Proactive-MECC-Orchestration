@@ -1,35 +1,99 @@
 {
-  "dataset": {
-    "release": "Alibaba Cluster Trace v2018",
-    "file": "batch_task.csv",
-    "selected_rows": 10000,
-    "arrival_bins": 100,
-    "exclude_non_dag_prefixes": ["task", "MergeTask"]
-  },
-  "resources": {
-    "server_cpu": 96.0,
-    "server_memory": 100.0,
-    "server_spectrum": 10.0,
-    "per_instance_cpu": 0.5,
-    "per_instance_memory": 0.3,
-    "per_instance_spectrum": 0.001
+  "data": {
+    "aggregate_workflows": "data/processed/MAjobinput.csv",
+    "aggregate_rows": 10000,
+    "train_rows": [0, 7999],
+    "evaluation_rows": [8000, 9999],
+    "forecast_input": "data/processed/lambda.csv",
+    "forecast_periods": 288,
+    "train_forecast_periods": 144,
+    "held_out_forecast_periods": 144
   },
   "topology": {
-    "du_count_range": [5, 20],
-    "workflows_per_du_range": [100, 1000],
-    "du_to_cloud_distance_km": 15
+    "decision_actors": 6,
+    "edge_actors": 5,
+    "remote_cloud_actors": 1,
+    "destinations": 6,
+    "workflow_slots_per_actor": 5,
+    "workflows_per_decision": 30
   },
-  "deadlines": {
-    "type": "soft",
-    "factors": [1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0]
+  "preprocessing": {
+    "instance_cap_quantile": 0.99,
+    "training_cap": 8674.11,
+    "instance_scale": 0.25,
+    "round": true,
+    "minimum": 1
+  },
+  "resources": {
+    "mean_edge_capacity": 542.194,
+    "edge_capacity_ceiling": 1500.0,
+    "remote_cloud_capacity": 6000.0,
+    "edge_network_seconds": 0.0008,
+    "cloud_network_seconds": 0.008
+  },
+  "provisioning": {
+    "forecast": "ridge_ar",
+    "lags": 24,
+    "ridge": 0.001,
+    "poisson_samples": 2000,
+    "poisson_seed": 20260719,
+    "revenue": 300.0,
+    "activation_cost": 10.0,
+    "critical_fractile": 0.9666666666666667
+  },
+  "experiment_profiles": {
+    "pure": "fixed capacity; forecast and MC features disabled",
+    "pred_maddpg_pure": "fixed capacity; forecast feature visible; MC disabled",
+    "forecast": "deterministic forecast capacity; forecast feature visible; MC disabled",
+    "full": "Forecast+MC capacity; forecast and capacity features visible",
+    "no_reactive_fallback": "full profile with only external reactive fallback disabled",
+    "scheduler_default": "SUP"
+  },
+  "action": {
+    "executed_integers_per_actor": 5,
+    "categorical_classes_per_head": 6,
+    "actor_logits": 30,
+    "observation_dimension": 18,
+    "gumbel_temperature": 1.0,
+    "maddpg_replay_stores_corrected_executed_action": true,
+    "mappo_rollout_stores_policy_sampled_decoded_action": true,
+    "feasibility_correction_is_external_environment_transition": true
+  },
+  "reward": {
+    "c1": 23.333333333333332,
+    "c2": 1.0,
+    "omega": 0.6,
+    "d1_factor": 1000000.0,
+    "latency_seconds_to_ms": 1000.0,
+    "overload_weight": 10.0,
+    "tardiness_weight": 0.5,
+    "common_learner_divisor": 10.0
   },
   "training": {
     "episodes": 8000,
+    "decisions_per_episode": 25,
+    "interactions": 200000,
     "batch_size": 1024,
+    "network_width": 64,
     "discount_factor": 0.95,
-    "actor_learning_rate": 0.0001,
-    "critic_learning_rate": 0.001,
+    "initial_learning_rate": 0.0001,
+    "maddpg_lr_after_50000": 0.00001,
+    "maddpg_lr_after_100000": 0.000001,
     "replay_buffer_size": 1000000,
-    "seeds": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    "warmup_steps": 10000,
+    "seeds": [11, 23, 37, 41, 53, 67, 79, 83, 97, 109]
+  },
+  "mappo": {
+    "rollout_batch": 2000,
+    "epochs": 4,
+    "clip": 0.2,
+    "entropy": 0.01,
+    "gae_lambda": 0.95,
+    "learning_rate": 0.0001
+  },
+  "deadlines": {
+    "aggregate_marl_ms": [1.0, 3.0],
+    "scheduling_factors": [1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0],
+    "source": "synthetic"
   }
 }

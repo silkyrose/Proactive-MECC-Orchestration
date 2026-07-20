@@ -1,0 +1,104 @@
+﻿{
+    "input":  "data\\processed\\workflow_tasks.csv",
+    "workflow_selection":  "first 500 valid file-order workflows with 2-50 tasks",
+    "workflows":  500,
+    "machine_rates":  [
+                          1.0,
+                          0.9,
+                          0.8,
+                          0.7,
+                          0.6
+                      ],
+    "duration":  "max(end_time-start_time, 1) trace time units",
+    "deadline":  "factor times homogeneous-rate critical-path completion",
+    "methods":  {
+                    "SUP":  "minimum proportional-subdeadline slack; earliest-finish machine",
+                    "Load-Fairness":  "topological task order; least accumulated normalized-work machine",
+                    "Min-Min":  "ready task having the minimum earliest finish",
+                    "Max-Min":  "ready task having the maximum of its minimum finish times"
+                },
+    "miss_ratio":  {
+                       "SUP":  [
+                                   0.008,
+                                   0.002,
+                                   0.002,
+                                   0.002,
+                                   0.0,
+                                   0.0,
+                                   0.0,
+                                   0.0
+                               ],
+                       "Load-Fairness":  [
+                                             0.028,
+                                             0.002,
+                                             0.002,
+                                             0.002,
+                                             0.0,
+                                             0.0,
+                                             0.0,
+                                             0.0
+                                         ],
+                       "Min-Min":  [
+                                       0.008,
+                                       0.002,
+                                       0.002,
+                                       0.002,
+                                       0.0,
+                                       0.0,
+                                       0.0,
+                                       0.0
+                                   ],
+                       "Max-Min":  [
+                                       0.006,
+                                       0.004,
+                                       0.002,
+                                       0.0,
+                                       0.0,
+                                       0.0,
+                                       0.0,
+                                       0.0
+                                   ]
+                   },
+    "mean_makespan_over_reference":  {
+                                         "SUP":  [
+                                                     1.037265971623488,
+                                                     1.0373933199392493,
+                                                     1.037290440864647,
+                                                     1.0374584108938438,
+                                                     1.0374372702939099,
+                                                     1.0374348640290807,
+                                                     1.037354254831384,
+                                                     1.0373042747146164
+                                                 ],
+                                         "Load-Fairness":  [
+                                                               1.2124318751339445,
+                                                               1.2124318751339445,
+                                                               1.2124318751339445,
+                                                               1.2124318751339445,
+                                                               1.2124318751339445,
+                                                               1.2124318751339445,
+                                                               1.2124318751339445,
+                                                               1.2124318751339445
+                                                           ],
+                                         "Min-Min":  [
+                                                         1.0375801199798895,
+                                                         1.0375801199798895,
+                                                         1.0375801199798895,
+                                                         1.0375801199798895,
+                                                         1.0375801199798895,
+                                                         1.0375801199798895,
+                                                         1.0375801199798895,
+                                                         1.0375801199798895
+                                                     ],
+                                         "Max-Min":  [
+                                                         1.0222608961874529,
+                                                         1.0222608961874529,
+                                                         1.0222608961874529,
+                                                         1.0222608961874529,
+                                                         1.0222608961874529,
+                                                         1.0222608961874529,
+                                                         1.0222608961874529,
+                                                         1.0222608961874529
+                                                     ]
+                                     }
+}

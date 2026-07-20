@@ -48,16 +48,9 @@ class MultiAgentEnv(gym.Env):
             # physical action space
             if self.discrete_action_space:
                 dim = world.agentnumber
-                a = []
-                print(agent._lambda)
-                for i in range(agent._lambda):
-                    # a = a+[dim]
-                    a.append(dim)
-                # 假设 u 是从 0 到 agent.machinenum 的整数
-                # 动作维度大小就是 machinenum + 1 (例如 5台机器，就有 0,1,2,3,4,5 共6种选择)
-                u_dim = agent.machinenum + 1
-                a.append(u_dim)
-
+                # One categorical destination per workflow. Provisioning is an
+                # upstream input and is not part of the actor action.
+                a = [dim] * agent._lambda
                 action_space = spaces.MultiDiscrete(a)
 
                 total_action_space.append(action_space)
@@ -122,9 +115,20 @@ class MultiAgentEnv(gym.Env):
                     # === 【修复 1】：必须把任务的负载量加给该智能体！ ===
                     agent.a_lambda += self.world.jobs[j].instnum
 
-        # advance world state 生成新状态
+        # advance world state; gather_action may apply reactive cloud fallback
         self.world.step()
-        # record observation for each agent 为每个agent记录观察
+
+        # Reconstruct the destinations actually executed after feasibility
+        # correction. These corrected actions are stored in replay.
+        executed_action_n = []
+        for origin_agent in self.agents:
+            executed_destinations = [int(job.agentid) for job in origin_agent.jobs[:origin_agent._lambda]]
+            while len(executed_destinations) < origin_agent._lambda:
+                executed_destinations.append(self.n - 1)
+            executed_action_n.append(np.asarray(executed_destinations, dtype=np.int32))
+        info_n['executed_action_n'] = executed_action_n
+
+        # record observation for each agent
         self.world.instnum = 0
         #正确逻辑：先全部算完，再统一重置 一个循环确实更简洁，但在多智能体强化学习（MARL）的逻辑中，这样做会导致严重的“信息错位”
         for agent in self.agents:
@@ -198,33 +202,15 @@ class MultiAgentEnv(gym.Env):
     # set env action for a particular agent
     # 这里应该是分布式的actor，每个actor对每个agent做出指导，确定agent的动作
     def _set_action(self, action, agent, action_space, time=None):
-        agent.action.a = np.zeros(agent._lambda)
-        agent.action.u = 0.0
+        agent.action.a = np.zeros(agent._lambda, dtype=np.int32)
+        agent.action.u = None
 
-        # process action
         if isinstance(action_space, spaces.MultiDiscrete):
-            # 1. 卸载动作 (Offloading)
-            offloading_actions = action[:agent._lambda]
-            agent.action.a = offloading_actions
-
-            # 2. 资源动作 (Provisioning)
-            u_action_idx = action[-1]  # 这是一个整数，比如 0, 1, 2... 10
-
-            # === 【修复 2】：将其归一化到 [-1, 1] 区间，交给 newcore.py 去正确还原 ===
-            if agent.machinenum > 0:
-                agent.action.u = (float(u_action_idx) / float(agent.machinenum)) * 2.0 - 1.0
-            else:
-                agent.action.u = 0.0
-
-            # agent.action.u = float(u_action_idx) * 500.0  <-- 把这行旧代码删掉！
-
-            # 打印一下，确认这个函数真的被调用了 (调试完后可删除)
-            # print(f"Action Set: Idx={u_action_idx}, Resulting U={agent.action.u}")
-
-            # 更新 Job 目标
+            agent.action.a = np.asarray(action[:agent._lambda], dtype=np.int32)
             for i in range(len(agent.action.a)):
                 if i < len(agent.jobs):
-                    agent.jobs[i].agentid = agent.action.a[i]
+                    agent.jobs[i].agentid = int(agent.action.a[i])
+
     # reset rendering assets
     def _reset_render(self):
         self.render_geoms = None

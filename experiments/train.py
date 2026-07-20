@@ -1,20 +1,23 @@
 import argparse
+import json
+import random
+import platform
 import numpy as np
 import tensorflow.compat.v1 as tf
 import time
 import pickle
 import os
-import warnings
+
 import pandas as pd
-from prophet import Prophet
-import math
+from pathlib import Path
+
+
 import matplotlib.pyplot as plt
 import maddpg.common.tf_util as U
 from maddpg.trainer.maddpg import MADDPGAgentTrainer
 import tf_slim as layers
 import psutil
 import sys
-from pathlib import Path
 import matplotlib.pyplot as plt
 import pickle
 import numpy as np
@@ -25,11 +28,6 @@ from MADQN import MADQNAgentTrainer
 from MAPPO import MAPPOAgentTrainer  # 在文件顶部导入
 
 tf.disable_v2_behavior()
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_ARRIVAL_PATH = REPO_ROOT / 'data' / 'processed' / 'arrival_100bins.csv'
-DEFAULT_POLICY_DIR = REPO_ROOT / 'artifacts' / 'policy'
-DEFAULT_RESULTS_DIR = REPO_ROOT / 'results' / 'data'
 
 episode_latencies = [0.0]  # 记录当前 episode 的延迟总和
 final_ep_latencies = []    # 记录每个周期的平均延迟，用于绘图
@@ -48,12 +46,12 @@ def parse_args():
     parser.add_argument("--epsilon", type=float, default=0.5, help="initial exploration noise rate")
     parser.add_argument("--min-epsilon", type=float, default=0.05, help="minimum epsilon to keep exploring")
     parser.add_argument("--lr", type=float, default=1e-4, help="learning rate for Adam optimizer")
-    parser.add_argument("--gamma", type=float, default=0.97, help="dis0count factor")
-    parser.add_argument("--batch-size", type=int, default=2048, help="number of episodes to optimize at the same time")
-    parser.add_argument("--num-units", type=int, default=256, help="number of units in the mlp")
+    parser.add_argument("--gamma", type=float, default=0.95, help="discount factor")
+    parser.add_argument("--batch-size", type=int, default=1024, help="replay minibatch size")
+    parser.add_argument("--num-units", type=int, default=64, help="hidden units per MLP layer")
     # Checkpointing
     parser.add_argument("--exp-name", type=str, default="MADDPG", help="name of the experiment")
-    parser.add_argument("--save-dir", type=str, default=str(DEFAULT_POLICY_DIR), help="directory in which training state and model should be saved")
+    parser.add_argument("--save-dir", type=str, default="/tmp/policy/", help="directory in which training state and model should be saved")
     parser.add_argument("--save-rate", type=int, default=100, help="save model once every time this many episodes are completed")
     parser.add_argument("--load-dir", type=str, default="", help="directory in which training state and model are loaded")
     # Evaluation
@@ -62,13 +60,29 @@ def parse_args():
     parser.add_argument("--benchmark", action="store_true", default=False)
     parser.add_argument("--benchmark-iters", type=int, default=10000, help="number of iterations run for benchmarking")
     parser.add_argument("--benchmark-dir", type=str, default="./benchmark_files/", help="directory where benchmark data is saved")
-    parser.add_argument("--plots-dir", type=str, default=str(DEFAULT_RESULTS_DIR) + os.sep, help="directory where plot data is saved")
-    parser.add_argument("--mode", type=str, default="pure", help="pure,forecast,full")
+    parser.add_argument("--plots-dir", type=str, default="./learning_curves/", help="directory where plot data is saved")
+    parser.add_argument("--mode", type=str, default="pure", help="core mode: pure, forecast, or full")
+    parser.add_argument("--disable-reactive-fallback", action="store_true", default=False,
+                        help="reviewer-only intervention; keeps the selected core mode unchanged")
     # 添加这一行，用于在外部自动化控制算法切换
-    parser.add_argument("--algo", type=str, default="MADDPG", help="MADDPG, SADDPG, or MADQN")
+    parser.add_argument("--algo", type=str, default="MADDPG", help="MADDPG, MAPPO, PRED_MADDPG, RANDOMOFFLOAD, SADDPG, or MADQN")
     # 在 train.py 的 parse_args 函数中新增：
-    parser.add_argument("--scheduler", type=str, default="SUP", help="SUP or Random")
-    parser.add_argument("--seed", type=int, default=0, help="random seed")
+    parser.add_argument(
+        "--scheduler", choices=["SUP", "Random"], default="SUP",
+        help=("retained scheduler-interface label; formal aggregate-MARL runs "
+              "fix SUP, while task-level scheduling is evaluated separately"))
+    parser.add_argument("--seed", type=int, default=11, help="random seed used by Python, NumPy and TensorFlow")
+    parser.add_argument("--reward-scale", type=float, default=10.0, help="common reward divisor for every algorithm")
+    parser.add_argument("--edge-capacity-ceiling", type=float, default=1500.0)
+    parser.add_argument("--cloud-capacity", type=float, default=6000.0)
+    parser.add_argument("--ppo-batch-size", type=int, default=2000)
+    parser.add_argument("--ppo-clip", type=float, default=0.2)
+    parser.add_argument("--ppo-epochs", type=int, default=4)
+    parser.add_argument("--ppo-entropy-coef", type=float, default=0.01)
+    parser.add_argument("--gae-lambda", type=float, default=0.95)
+    parser.add_argument("--warmup-steps", type=int, default=10000)
+    parser.add_argument("--forecast-input", type=str, default=None,
+                        help="path to the released aggregate demand series")
     return parser.parse_args()
 
 # ==========================================================
@@ -243,11 +257,11 @@ def plot_full_system_performance(plots_dir, exp_name):
     plt.subplots_adjust(bottom=0.28)  # 为底部大号图例留出更多空间
     plt.savefig(f"{plots_dir}B_Comparison_System_Performance.pdf", format='pdf', bbox_inches='tight')
     plt.savefig(f"{plots_dir}B_Comparison_System_Performance.png", dpi=300, bbox_inches='tight')
-    plt.show()
+    plt.close()
     print("✅ 图 B：性能对比图已导出为高清晰度 PDF。")
 
 # ==========================================================
-# 2. 基础组件 (Logger, MLP, Prophet)
+# 2. 基础组件 (Logger, MLP, deterministic forecasting)
 # ==========================================================
 
 class Logger(object):
@@ -258,91 +272,95 @@ class Logger(object):
     def write(self, message):
         self.terminal.write(message)
         self.log.write(message)
+        self.log.flush()
 
-    def flush(self): pass
+    def flush(self):
+        self.terminal.flush()
+        self.log.flush()
 
 
-def start_logging(mode):
-    log_filename = f"{mode}_log.txt"
+def start_logging(arglist):
+    os.makedirs(arglist.plots_dir, exist_ok=True)
+    log_filename = os.path.join(arglist.plots_dir, 'run.log')
     sys.stdout = Logger(log_filename)
-    print(f"日志系统已启动，正在记录到 {log_filename}")
+    print('Logging to %s' % log_filename)
 
 
-def get_mc_forecast_data(file_path=None,
-                         periods=144, freq='10T'):
+def resolve_forecast_path(file_path=None):
+    if file_path:
+        resolved = Path(file_path).expanduser().resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError('forecast input not found: %s' % resolved)
+        return resolved
+
+    here = Path(__file__).resolve()
+    candidates = []
+    if len(here.parents) > 3:
+        candidates.append(here.parents[3] / 'data' / 'lambda.csv')
+    if len(here.parents) > 1:
+        candidates.append(here.parents[1] / 'data' / 'processed' / 'lambda.csv')
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(
+        'released forecast input not found; pass --forecast-input explicitly')
+
+
+def get_mc_forecast_data(file_path=None, periods=288, freq='10min', cache_path=None):
+    """Create deterministic forecast and Monte-Carlo provisioning inputs.
+
+    The Poisson samples are used only in the provisioning layer.  Workflow
+    execution continues to use MAjobinput.csv in the environment.
     """
-    改进后的预测与资源预置函数
-    :param file_path: 数据路径
-    :param periods: 预测时长（如果是10T，144代表1天）
-    :param freq: 时间频率
-    :return: f_lambda (预测需求列表), provisioning (最优资源预置列表)
-    """
-    warnings.filterwarnings("ignore")
-    if file_path is None:
-        file_path = DEFAULT_ARRIVAL_PATH
+    if cache_path and os.path.exists(cache_path):
+        cached = np.load(cache_path)
+        return cached['forecast'].tolist(), cached['provisioning'].tolist()
 
-    # 1. 读取数据
-    df_orig = pd.read_csv(file_path, skiprows=1, header=None)
-    df_orig.columns = ['timestamp', 'y']
+    file_path = resolve_forecast_path(file_path)
+    data = pd.read_csv(str(file_path))
+    if data.shape[1] < 2:
+        raise ValueError('lambda trace must contain an index and a load column')
+    values = pd.to_numeric(data.iloc[:, 1], errors='coerce').interpolate().bfill().ffill()
+    series = values.astype(float).to_numpy()
+    # Deterministic autoregressive forecast used identically by every method.
+    lag = 24
+    design = []
+    targets = []
+    for index in range(lag, len(series)):
+        design.append(np.r_[1.0, series[index - lag:index]])
+        targets.append(series[index])
+    design = np.asarray(design, dtype=np.float64)
+    targets = np.asarray(targets, dtype=np.float64)
+    ridge = 1e-3 * np.eye(design.shape[1])
+    ridge[0, 0] = 0.0
+    coefficients = np.linalg.solve(design.T.dot(design) + ridge,
+                                   design.T.dot(targets))
+    history = series.tolist()
+    forecast_values = []
+    for _ in range(periods):
+        features = np.r_[1.0, history[-lag:]]
+        prediction = float(np.dot(features, coefficients))
+        prediction = float(np.clip(prediction, 0.1, 2.0 * np.max(series)))
+        forecast_values.append(prediction)
+        history.append(prediction)
+    forecast_load = np.asarray(forecast_values, dtype=np.float64)
 
-    # 2. 预处理：转换时间戳 + 重采样
-    df = df_orig.copy()
-    df['ds'] = pd.to_datetime(df['timestamp'], unit='s', origin='2018-01-01 00:00:00')
-    df = df[['ds', 'y']]
-
-    # 关键改进：处理不规则数据，转换为规则的时间序列
-    df.set_index('ds', inplace=True)
-    df = df.resample(freq).mean().interpolate(method='linear').reset_index()
-
-    # 归一化（记录均值标准差以便还原）
-    mean, std = df['y'].mean(), df['y'].std()
-    df['y'] = (df['y'] - mean) / std
-
-    # 3. Prophet 预测：开启周期性
-    m = Prophet(
-        daily_seasonality=True,
-        weekly_seasonality=False,
-        yearly_seasonality=False,
-        changepoint_prior_scale=0.05
-    )
-    m.fit(df)
-
-    future = m.make_future_dataframe(periods=periods, freq=freq)
-    forecast = m.predict(future)
-
-    # 反归一化并截取预测段
-    forecast['yhat_original'] = (forecast['yhat'] * std + mean).clip(lower=0.1)
-    test_forecast = forecast.tail(periods)
-    f_lambda = test_forecast['yhat_original'].tolist()
-
-    # 4. 蒙特卡洛决策模拟
+    # Newsvendor optimum estimated from a fixed Poisson Monte-Carlo sample.
+    # profit(u,d) = 300 min(u,d) - 10u, so the critical fractile is 29/30.
+    rng = np.random.RandomState(20260719)
+    critical_fractile = 29.0 / 30.0
     provisioning = []
-    a, b = 10, 300  # 成本与收益
-    n_samples = 2000
+    for expected_load in forecast_load:
+        demand_samples = rng.poisson(expected_load, size=2000)
+        provisioning.append(max(1, int(np.ceil(np.quantile(
+            demand_samples, critical_fractile)))))
+    provisioning = np.asarray(provisioning, dtype=np.float32)
 
-    for lamb in f_lambda:
-        # 搜索范围：在预测值附近搜索
-        u_candidates = np.arange(max(1, int(lamb * 0.5)), int(lamb * 2.5) + 10)
-
-        # 关键改进：向量化采样计算（提升效率）
-        d_samples = np.random.poisson(lamb, n_samples)
-
-        best_u = u_candidates[0]
-        max_p = -float('inf')
-
-        for u in u_candidates:
-            # 利润 = 收益 * min(资源, 需求) - 成本 * 资源
-            profits = b * np.minimum(u, d_samples) - a * u
-            avg_p = np.mean(profits)
-
-            if avg_p > max_p:
-                max_p, best_u = avg_p, u
-            else:
-                break  # 利润函数为凹函数，开始下降即可停止
-
-        provisioning.append(best_u)
-
-    return f_lambda, provisioning
+    if cache_path:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        np.savez(cache_path, forecast=forecast_load.astype(np.float32),
+                 provisioning=provisioning)
+    return forecast_load.tolist(), provisioning.tolist()
 
 
 def plot_curves(rewards, d1_values, arglist):
@@ -373,7 +391,7 @@ def plot_curves(rewards, d1_values, arglist):
     plt.tight_layout()
     plt.savefig(str(arglist.plots_dir) + 'training_result.png')
     print(f"图表已保存至: {arglist.plots_dir}training_result.png")
-    plt.show()
+    plt.close()
 
 def mlp_model(input, num_outputs, scope, reuse=False, num_units=256, rnn_cell=None):
     with tf.variable_scope(scope, reuse=reuse):
@@ -454,12 +472,86 @@ def get_trainers(env, num_adversaries, obs_shape_n, arglist):
 # 3. 训练主循环
 # ==========================================================
 
+def evaluate_policy(env, scenario, trainers, arglist, forecast_values,
+                    mc_values, forecast_capacities):
+    """Evaluate a frozen policy on held-out provisioning periods."""
+    metric_names = ['latency', 'd1', 'deadline_miss_ratio',
+                    'tardiness', 'reward']
+    episode_metrics = {name: [] for name in metric_names}
+    env.world.workflow_phase = 'eval'
+    env.world.workflow_episode_index = 0
+
+    eval_rng = np.random.RandomState(arglist.seed + 100000)
+    for period_index in range(len(forecast_values)):
+        env.reset()
+        for agent in env.world.agents:
+            agent.forecast_load = float(forecast_values[period_index])
+            agent.forecast_capacity = float(forecast_capacities[period_index])
+            agent.mc_suggested_u = float(np.clip(
+                mc_values[period_index], 1.0,
+                env.world.edge_capacity_ceiling))
+        observations = [scenario.observation(agent, env.world)
+                        for agent in env.world.agents]
+
+        latencies = []
+        d1_values = []
+        tardiness_values = []
+        rewards = []
+        misses = 0
+        deadlines = 0
+        for _ in range(arglist.max_episode_len):
+            if arglist.algo.upper() == 'RANDOMOFFLOAD':
+                actions = [np.asarray(
+                    [eval_rng.randint(int(ncat)) for ncat in space.nvec],
+                    dtype=np.int32)
+                    for space in env.action_space]
+            else:
+                actions = [np.asarray(trainer.deterministic_action(obs),
+                                      dtype=np.int32)
+                           for trainer, obs in zip(trainers, observations)]
+            observations, reward_n, _, info_n = env.step(actions)
+            info = info_n['n']
+            max_latency = max(item['latency'] for item in info)
+            total_capacity = max(sum(item['raw_u'] for item in info), 1.0)
+            latencies.append(max_latency)
+            d1_values.append(max_latency / total_capacity)
+            tardiness_values.append(np.mean(
+                [item['tardiness'] for item in info]))
+            rewards.append(float(np.mean(reward_n)))
+            misses += sum(item['deadline_misses'] for item in info)
+            deadlines += sum(item['deadline_total'] for item in info)
+
+        episode_metrics['latency'].append(float(np.mean(latencies)))
+        episode_metrics['d1'].append(float(np.mean(d1_values)))
+        episode_metrics['deadline_miss_ratio'].append(
+            float(misses / max(deadlines, 1)))
+        episode_metrics['tardiness'].append(float(np.mean(tardiness_values)))
+        episode_metrics['reward'].append(float(np.sum(rewards)))
+
+    summary = {}
+    for name, values in episode_metrics.items():
+        array = np.asarray(values, dtype=np.float64)
+        std = float(np.std(array, ddof=1)) if len(array) > 1 else 0.0
+        summary[name] = {
+            'mean': float(np.mean(array)),
+            'std': std,
+            'ci95_half_width': float(1.96 * std / np.sqrt(max(len(array), 1))),
+            'n_periods': int(len(array)),
+        }
+    np.savez(os.path.join(arglist.plots_dir, 'evaluation_raw.npz'),
+             **{key: np.asarray(value) for key, value in episode_metrics.items()})
+    with open(os.path.join(arglist.plots_dir, 'evaluation_summary.json'),
+              'w', encoding='utf-8') as stream:
+        json.dump(summary, stream, indent=2)
+    return summary
+
 def train(arglist, forecast_lambda, mc_provisioning):
 
-    tf.reset_default_graph()
+    random.seed(arglist.seed)
     np.random.seed(arglist.seed)
+    tf.reset_default_graph()
     tf.set_random_seed(arglist.seed)
-    start_logging(arglist.mode)
+    start_logging(arglist)
     process = psutil.Process(os.getpid())
     t_train_start = time.time()
 	
@@ -494,21 +586,52 @@ def train(arglist, forecast_lambda, mc_provisioning):
         import multiagent.scenarios as scenarios
         scenario = scenarios.load(arglist.scenario + ".py").Scenario()
         world = scenario.make_world()
-        # --- 关键修复：在创建 env 之前先初始化属性占位符 ---
+        if arglist.mode not in ["pure", "forecast", "full"]:
+            raise ValueError("mode must be one of pure, forecast, or full")
+        # Keep the three original modes unchanged. The named PRED_MADDPG
+        # baseline sees the forecast feature while retaining pure-mode fixed
+        # capacity and no Monte Carlo provisioning.
+        world.no_forecast = (arglist.mode == "pure" and
+                             arglist.algo.upper() != "PRED_MADDPG")
+        world.no_mc = (arglist.mode in ["pure", "forecast"])
+        world.provisioning_policy = {
+            "pure": "fixed",
+            "forecast": "forecast", "full": "mc"
+        }[arglist.mode]
+        world.cloud_fallback = not arglist.disable_reactive_fallback
+        world.scheduler_type = getattr(arglist, 'scheduler', 'SUP')
+        world.edge_capacity_ceiling = float(arglist.edge_capacity_ceiling)
+        world.cloud_capacity = float(arglist.cloud_capacity)
+        clipped_mc = np.clip(np.asarray(mc_provisioning, dtype=np.float32),
+                             1.0, world.edge_capacity_ceiling)
+        # Fixed, deterministic-forecast and MC arms have the same mean edge budget.
+        world.fixed_edge_capacity = float(np.mean(clipped_mc))
+        raw_forecast = np.asarray(forecast_lambda, dtype=np.float32)
+        forecast_capacity = raw_forecast * (
+            world.fixed_edge_capacity / max(float(np.mean(raw_forecast)), 1.0))
+        forecast_capacity = np.clip(forecast_capacity, 1.0,
+                                    world.edge_capacity_ceiling)
+        split_index = len(forecast_lambda) // 2
+        if split_index < 1 or split_index >= len(forecast_lambda):
+            raise ValueError('forecast input must contain train and evaluation periods')
+        training_periods = split_index
         for agent in world.agents:
-            agent.d1 = 0.1
+            agent.d1 = 0.0
             agent.forecast_load = 0.0
             agent.mc_suggested_u = 0.0
-        # ----------------------------------------------
-        # world.no_forecast = (arglist.mode == "pure")
-        # world.no_mc = (arglist.mode in ["pure", "forecast"])
-        #env = make_env(arglist.scenario, arglist, arglist.benchmark)
-        # 在 train.py 的 with U.single_threaded_session(): 里面
-        world.no_forecast = (arglist.mode == "pure")
-        world.no_mc = (arglist.mode in ["pure", "forecast"])
-        world.scheduler_type = getattr(arglist, 'scheduler', 'SUP')  # <--- 【新增这一行】将调度器类型传给环境
-
-        env = MultiAgentEnv(world, scenario.reset_world, scenario.reward, scenario.observation, scenario.info)
+            agent.forecast_capacity = world.fixed_edge_capacity
+        world.workflow_phase = 'train'
+        world.workflow_episode_index = 0
+        scenario.reset_world(world)
+        env = MultiAgentEnv(world, scenario.reset_world, scenario.reward,
+                            scenario.observation, scenario.info)
+        print('Run configuration: algo=%s mode=%s seed=%d action=5x6 '
+              'forecast_visible=%s mc_capacity=%s reactive_fallback=%s '
+              'edge_ceiling=%.1f fixed_mean=%.3f cloud=%.1f' %
+              (arglist.algo, arglist.mode, arglist.seed,
+               not world.no_forecast, not world.no_mc,
+               world.cloud_fallback, world.edge_capacity_ceiling,
+               world.fixed_edge_capacity, world.cloud_capacity))
         # --- 修改修复：完全信任底层环境的观测维度，不再人工加 1 ---
         obs_shape_n = []
         for i in range(env.n):
@@ -541,7 +664,7 @@ def train(arglist, forecast_lambda, mc_provisioning):
         min_eps = arglist.min_epsilon
 
         # --- 学习率配置 ---
-        initial_lr = 1e-3  # 或者更保守一点改为 5e-5
+        initial_lr = arglist.lr
         current_lr = initial_lr
         # 👉 新增：为第一步提供一个合理的 D1 初始值
         inst_d1 = 1.0
@@ -572,31 +695,41 @@ def train(arglist, forecast_lambda, mc_provisioning):
             # ==========================================================
             # 🌟 修复 1：提取当前 Episode 的宏观索引 (全局可用)
             # ==========================================================
-            curr_ep_idx = len(episode_rewards) % len(forecast_lambda)
+            curr_ep_idx = len(episode_rewards) % training_periods
 
             # 仅在每个 Episode 的第 1 步更新环境的先验数据，并在接下来的 25 步内严格锁死
             if episode_step == 0:
                 stable_pred_lambda = forecast_lambda[curr_ep_idx]
                 stable_mc_u = mc_provisioning[curr_ep_idx]
+                stable_forecast_u = forecast_capacity[curr_ep_idx]
 
                 for agent in env.world.agents:
-                    agent.d1 = 1.0
+                    agent.d1 = 0.0
                     agent.forecast_load = stable_pred_lambda
-                    agent.mc_suggested_u = stable_mc_u if arglist.mode == "full" else 0.0
+                    agent.forecast_capacity = float(stable_forecast_u)
+                    agent.mc_suggested_u = float(np.clip(
+                        stable_mc_u, 1.0, world.edge_capacity_ceiling))
+                # Refresh observations after installing period-level inputs.
+                obs_n = [scenario.observation(item, world)
+                         for item in env.world.agents]
             # ==========================================================
             # 1. 直接使用底层传来的干净状态 (Current State)
             modified_obs_n = obs_n
 
             # 2. 获取动作 (必须喂入 modified_obs_n)
             action_n = []
+            algo_name = arglist.algo.upper()
             for i, (agent, obs) in enumerate(zip(trainers, modified_obs_n)):
-                if arglist.algo.upper() == "RANDOMOFFLOAD":
-                    dummy_action = agent.action(obs)
-                    action = np.random.randint(0, env.world.agentnumber, size=dummy_action.shape)
+                if algo_name == "RANDOMOFFLOAD":
+                    action = np.asarray(
+                        env.action_space[i].sample(), dtype=np.int32)
                 else:
-                    action = agent.action(obs)
-                    if np.random.rand() < epsilon:
-                        action = np.random.randint(0, env.world.agentnumber, size=action.shape)
+                    action = np.asarray(agent.action(obs), dtype=np.int32)
+                    # MAPPO already samples its categorical policy; external
+                    # epsilon would invalidate the behavior-policy likelihood.
+                    if algo_name != "MAPPO" and np.random.rand() < epsilon:
+                        action = np.asarray(
+                            env.action_space[i].sample(), dtype=np.int32)
                 action_n.append(action)
 
             # 专家系统干预 (针对 Proposed 模式)
@@ -626,16 +759,22 @@ def train(arglist, forecast_lambda, mc_provisioning):
             period_max_latencies.append(inst_max_lat)
             period_d1_values.append(inst_d1)
 
-            scaled_rew_n = [r / 10.0 for r in rew_n]
+            scaled_rew_n = [r / arglist.reward_scale for r in rew_n]
 
             episode_step += 1
             done = all(done_n)
             terminal = (episode_step >= arglist.max_episode_len)
 
-            # 4. 存储经验 (必须存入 modified 的状态)
+            # MADDPG critics consume the corrected executed destinations. MAPPO
+            # must retain the policy-sampled action for a valid PPO likelihood;
+            # the external correction remains part of the environment transition.
+            executed_action_n = info_n.get('executed_action_n', action_n)
+            replay_action_n = (action_n if algo_name == 'MAPPO'
+                               else executed_action_n)
             for i, agent in enumerate(trainers):
-                agent.experience(modified_obs_n[i], action_n[i], scaled_rew_n[i], modified_new_obs_n[i], done_n[i],
-                                 terminal)
+                agent.experience(modified_obs_n[i], replay_action_n[i],
+                                 scaled_rew_n[i], modified_new_obs_n[i],
+                                 done_n[i], terminal)
 
             # 推进状态以备下一次循环
             obs_n = new_obs_n
@@ -648,7 +787,7 @@ def train(arglist, forecast_lambda, mc_provisioning):
             algo_name = arglist.algo.upper()
 
             # 4. 训练网络
-            if train_step > 10000 or algo_name == "MAPPO":  # 预热
+            if train_step > arglist.warmup_steps or algo_name == "MAPPO":  # 预热
                 for agent in trainers:
                     agent.preupdate()
                 for agent in trainers:
@@ -763,10 +902,16 @@ def train(arglist, forecast_lambda, mc_provisioning):
                     with open(str(arglist.plots_dir) + 'd1_objective_data.pkl', 'wb') as f:
                         pickle.dump(final_d1_history, f)
 
-                if len(episode_rewards) > arglist.num_episodes:
+                if len(episode_rewards) >= arglist.num_episodes:
                     rew_file_name = str(arglist.plots_dir) + str(arglist.exp_name) + '_rewards.pkl'
                     with open(rew_file_name, 'wb') as fp:
                         pickle.dump(final_ep_rewards, fp)
+                    evaluation = evaluate_policy(
+                        env, scenario, trainers, arglist,
+                        np.asarray(forecast_lambda[split_index:]),
+                        np.asarray(mc_provisioning[split_index:]),
+                        np.asarray(forecast_capacity[split_index:]))
+                    print('Held-out evaluation: %s' % json.dumps(evaluation))
                     plot_curves(final_ep_rewards, final_d1_history, arglist)
                     print('...Finished total of {} episodes.'.format(len(episode_rewards)))
                     break
@@ -784,124 +929,58 @@ def train(arglist, forecast_lambda, mc_provisioning):
     # --- 修改为 ---
     print(f"[{arglist.algo}] 在 {arglist.mode} 模式下的训练与数据保存已完成。")
 
-def get_mc_provisioning():
-    # 基础配置
-    warnings.filterwarnings("ignore")
-    if file_path is None:
-        file_path = DEFAULT_ARRIVAL_PATH
-    plt.style.use('fivethirtyeight')
-    pd.set_option('display.expand_frame_repr', False)
-    pd.set_option('display.max_columns', 500)
-    pd.set_option('display.width', 1000)
-
-    # 1. 数据读取与清理
-    # 建议直接在 read_csv 时跳过第一行
-    df_orig = pd.read_csv(DEFAULT_ARRIVAL_PATH, skiprows=1, header=None)
-    df_orig.columns = ['timestamp', 'ServiceDemand']
-
-    # 记录原始数据的统计特性，用于后续精确还原
-    orig_mean = df_orig['ServiceDemand'].mean()
-    orig_std = df_orig['ServiceDemand'].std()
-
-    # 准备 Prophet 格式
-    df = df_orig.rename(columns={'timestamp': 'ds', 'ServiceDemand': 'y'})
-    df['ds'] = pd.to_datetime(df['ds'], unit='s', origin='2018-01-01 00:00:00')
-
-    # 执行归一化 (Z-Score)
-    df['y'] = (df['y'] - orig_mean) / orig_std
-
-    # 2. 预测阶段
-    m = Prophet()
-    m.fit(df)
-
-    # 预测未来 100 个小时
-    future = m.make_future_dataframe(periods=100, freq='H')
-    forecast = m.predict(future)
-
-    # 3. 反归一化与数据截取
-    # 必须使用与归一化配套的还原公式：y = x * std + mean
-    forecast['yhat_original'] = forecast['yhat'] * orig_std + orig_mean
-
-    # 保护措施：确保 lambda 不为负数或 NaN
-    forecast['yhat_original'] = forecast['yhat_original'].apply(lambda x: max(0.1, x) if not math.isnan(x) else 1.0)
-
-    # 截取预测部分（假设原始输入是 N 行，我们取最后的预测段）
-    # 注意：Prophet 的 forecast 包含历史+未来，这里我们要处理的是未来部分
-    test_forecast = forecast.tail(100).copy()
-
-    # 4. 蒙特卡洛决策模拟
-    provisioning = []
-    a = 10  # 资源单位成本
-    b = 300  # 资源单位收益
-    n = 2000  # 采样次数
-
-    print("开始计算最优资源预置量...")
-
-    for lamb in test_forecast['yhat_original']:
-        lamda_val = int(math.ceil(lamb))
-        M1 = -float('inf')  # 初始利润设为负无穷
-        best_u = 1
-
-        # 产生服从泊松分布的随机需求样本
-        d_samples = np.random.poisson(lamda_val, n)
-
-        # 搜索范围：在均值附近搜索，通常 lambda 的 2 倍足够
-        search_limit = max(10, 2 * lamda_val)
-
-        for u in range(1, search_limit):
-            # 对应论文公式 (3) 的利润计算
-            # 收益项：满足需求的部分
-            # 成本项：预置的总成本 + 闲置浪费
-            # 这里简化为：利润 = 收益*(min(u, d)) - 成本*u
-            # 或者使用你提供的公式逻辑：
-            profit = np.mean((b - a) * u * (u <= d_samples) + \
-                             ((b - a) * d_samples - a * (u - d_samples)) * (u > d_samples))
-
-            if profit > M1:
-                M1 = profit
-                best_u = u
-            else:
-                # 利润函数是凹的，一旦开始下降即可停止
-                break
-
-        provisioning.append(best_u)
-
-    # 5. 可视化
-    plt.figure(figsize=(12, 6))
-    line1, = plt.plot(test_forecast['ds'], test_forecast['yhat_original'],
-                      c='blue', linestyle="dotted", label='Predicted Lambda ($\lambda$)')
-    line2, = plt.plot(test_forecast['ds'], provisioning,
-                      color="lightcoral", linewidth=2.5, label='Optimal Provisioning ($u$)')
-
-    plt.legend(loc='upper left')
-    plt.xlabel("Datetime", fontsize=14)
-    plt.ylabel("Instance Number", fontsize=14)
-    plt.title("Dynamic Resource Provisioning based on Prophet & Monte Carlo", fontsize=16)
-    plt.xticks(rotation=20)
-    plt.grid(True, alpha=0.3)
-
-    # 1. 自动调整布局，防止标签被遮挡（最常用）
-    plt.tight_layout()
-
-    # 2. 如果还是显示不全，可以手动增加底部留白
-    # bottom=0.2 表示底部留出 20% 的空间给坐标轴文字
-    plt.subplots_adjust(bottom=0.2)
-
-    plt.show()
-
-    plt.show()
-
-    print("处理完成。")
-    return provisioning
-
-
-
 if __name__ == '__main__':
     args = parse_args()
-    # 👉 修复补丁：根据实验名称和模式，动态生成独立的保存路径！
-    # 比如：/tmp/policy/MADDPG_pure/ , /tmp/policy/MADDPG_full/
-    if Path(args.save_dir) == DEFAULT_POLICY_DIR:
-        args.save_dir = str(DEFAULT_POLICY_DIR / f"{args.exp_name}_{args.mode}")
+    results_root = os.path.abspath(args.plots_dir)
+    experiment_root = os.path.join(results_root, args.exp_name)
+    intervention_suffix = '_no_fallback' if args.disable_reactive_fallback else ''
+    run_name = '%s_%s%s_seed_%d' % (
+        args.algo.lower(), args.mode, intervention_suffix, args.seed)
+    run_dir = os.path.join(experiment_root, run_name)
+    os.makedirs(run_dir, exist_ok=True)
+    args.plots_dir = run_dir + os.sep
+    args.save_dir = os.path.join(run_dir, 'checkpoints')
 
-    f_lambda, mc_u = get_mc_forecast_data()
+    cache_path = os.path.join(experiment_root, 'provisioning_inputs.npz')
+    f_lambda, mc_u = get_mc_forecast_data(file_path=args.forecast_input, periods=288, cache_path=cache_path)
+    manifest = vars(args).copy()
+    manifest.update({
+        'action_encoding': '5 workflow destinations x 6 categorical choices',
+        'provisioning_cache': cache_path,
+        'forecast_input': str(resolve_forecast_path(args.forecast_input)),
+        'forecast_periods': len(f_lambda),
+        'fixed_edge_capacity': float(np.mean(np.clip(
+            np.asarray(mc_u), 1.0, args.edge_capacity_ceiling))),
+        'training_steps': args.num_episodes * args.max_episode_len,
+        'reward_scaling_shared_by_all_algorithms': args.reward_scale,
+        'python_version': platform.python_version(),
+        'tensorflow_version': tf.__version__,
+        'numpy_version': np.__version__,
+        'pandas_version': pd.__version__,
+        'platform': platform.platform(),
+        'visible_tensorflow_gpus': [item.name for item in tf.config.list_physical_devices('GPU')],
+        'train_periods': len(f_lambda) // 2,
+        'held_out_evaluation_periods': len(f_lambda) - len(f_lambda) // 2,
+        'workflow_train_records': 'MAjobinput rows 0-7999',
+        'workflow_evaluation_records': 'MAjobinput rows 8000-9999',
+        'workflow_records_per_episode': 30,
+        'instance_winsorization': 'training-record 99th percentile',
+        'instance_scale': 0.25,
+        'information_profile': (
+            'forecast_feature_with_fixed_capacity_no_mc'
+            if args.algo.upper() == 'PRED_MADDPG' and args.mode == 'pure'
+            else args.mode),
+        'scheduler_scope': (
+            'interface label in aggregate MARL; task-level DAG scheduling is '
+            'evaluated by the separate scheduling benchmark'),
+        'control_type': ('evaluation_only' if args.algo.upper() in
+                         ['RANDOMOFFLOAD'] else 'learned'),
+    })
+    with open(os.path.join(run_dir, 'manifest.json'), 'w', encoding='utf-8') as stream:
+        json.dump(manifest, stream, indent=2, ensure_ascii=False)
     train(args, f_lambda, mc_u)
+    with open(os.path.join(run_dir, 'COMPLETED.json'), 'w',
+              encoding='utf-8') as stream:
+        json.dump({'status': 'complete', 'seed': args.seed,
+                   'algo': args.algo, 'mode': args.mode},
+                  stream, indent=2)

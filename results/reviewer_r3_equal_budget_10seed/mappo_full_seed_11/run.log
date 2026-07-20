@@ -1,0 +1,93 @@
+entering function train
+agent.action create an action
+agent.action create an action
+agent.action create an action
+agent.action create an action
+agent.action create an action
+agent.action create an action
+Run configuration: algo=MAPPO mode=full seed=11 action=5x6 edge_ceiling=1500.0 fixed_mean=542.194 cloud=6000.0
+Starting iterations...
+steps: 2500, episodes: 100, mean reward: 1846.78, D1: 2.693193, AvgLat: 23.457ms, LR: 1.0e-04, time: 104
+steps: 5000, episodes: 200, mean reward: 2151.78, D1: 2.192231, AvgLat: 19.094ms, LR: 1.0e-04, time: 198
+steps: 7500, episodes: 300, mean reward: 1986.40, D1: 2.457771, AvgLat: 21.401ms, LR: 1.0e-04, time: 298
+steps: 10000, episodes: 400, mean reward: 1957.35, D1: 2.515322, AvgLat: 21.913ms, LR: 1.0e-04, time: 391
+steps: 12500, episodes: 500, mean reward: 2040.26, D1: 2.374560, AvgLat: 20.680ms, LR: 1.0e-04, time: 489
+steps: 15000, episodes: 600, mean reward: 2096.36, D1: 2.277780, AvgLat: 19.839ms, LR: 1.0e-04, time: 609
+steps: 17500, episodes: 700, mean reward: 1989.70, D1: 2.461997, AvgLat: 21.454ms, LR: 1.0e-04, time: 736
+steps: 20000, episodes: 800, mean reward: 2012.36, D1: 2.423750, AvgLat: 21.105ms, LR: 1.0e-04, time: 850
+steps: 22500, episodes: 900, mean reward: 1981.83, D1: 2.471881, AvgLat: 21.514ms, LR: 1.0e-04, time: 965
+steps: 25000, episodes: 1000, mean reward: 2105.28, D1: 2.266183, AvgLat: 19.747ms, LR: 1.0e-04, time: 1081
+steps: 27500, episodes: 1100, mean reward: 1989.67, D1: 2.462098, AvgLat: 21.430ms, LR: 1.0e-04, time: 1205
+steps: 30000, episodes: 1200, mean reward: 2090.44, D1: 2.298357, AvgLat: 20.023ms, LR: 1.0e-04, time: 1330
+steps: 32500, episodes: 1300, mean reward: 2049.21, D1: 2.353418, AvgLat: 20.501ms, LR: 1.0e-04, time: 1463
+steps: 35000, episodes: 1400, mean reward: 2099.34, D1: 2.273393, AvgLat: 19.795ms, LR: 1.0e-04, time: 1576
+steps: 37500, episodes: 1500, mean reward: 1929.76, D1: 2.560188, AvgLat: 22.286ms, LR: 1.0e-04, time: 1698
+steps: 40000, episodes: 1600, mean reward: 1981.98, D1: 2.474591, AvgLat: 21.541ms, LR: 1.0e-04, time: 1825
+steps: 42500, episodes: 1700, mean reward: 1947.79, D1: 2.527690, AvgLat: 22.028ms, LR: 1.0e-04, time: 1949
+steps: 45000, episodes: 1800, mean reward: 2180.75, D1: 2.149466, AvgLat: 18.694ms, LR: 1.0e-04, time: 2065
+*** New Best Model Found and Saved! (Reward: 2180.75) ***
+steps: 47500, episodes: 1900, mean reward: 1995.26, D1: 2.447557, AvgLat: 21.292ms, LR: 1.0e-04, time: 2191
+steps: 50000, episodes: 2000, mean reward: 1931.44, D1: 2.554657, AvgLat: 22.259ms, LR: 1.0e-04, time: 2309
+steps: 52500, episodes: 2100, mean reward: 1920.65, D1: 2.568773, AvgLat: 22.366ms, LR: 1.0e-05, time: 2439
+steps: 55000, episodes: 2200, mean reward: 2176.51, D1: 2.147552, AvgLat: 18.698ms, LR: 1.0e-05, time: 2562
+steps: 57500, episodes: 2300, mean reward: 1993.76, D1: 2.452925, AvgLat: 21.371ms, LR: 1.0e-05, time: 2689
+steps: 60000, episodes: 2400, mean reward: 2007.20, D1: 2.429988, AvgLat: 21.159ms, LR: 1.0e-05, time: 2818
+steps: 62500, episodes: 2500, mean reward: 1869.82, D1: 2.655228, AvgLat: 23.122ms, LR: 1.0e-05, time: 2937
+steps: 65000, episodes: 2600, mean reward: 2007.35, D1: 2.428481, AvgLat: 21.156ms, LR: 1.0e-05, time: 3046
+steps: 67500, episodes: 2700, mean reward: 2083.17, D1: 2.308539, AvgLat: 20.095ms, LR: 1.0e-05, time: 3155
+steps: 70000, episodes: 2800, mean reward: 1907.39, D1: 2.592237, AvgLat: 22.562ms, LR: 1.0e-05, time: 3263
+steps: 72500, episodes: 2900, mean reward: 2056.73, D1: 2.355607, AvgLat: 20.498ms, LR: 1.0e-05, time: 3374
+steps: 75000, episodes: 3000, mean reward: 1977.02, D1: 2.471354, AvgLat: 21.537ms, LR: 1.0e-05, time: 3476
+steps: 77500, episodes: 3100, mean reward: 1989.52, D1: 2.464537, AvgLat: 21.452ms, LR: 1.0e-05, time: 3580
+steps: 80000, episodes: 3200, mean reward: 2030.13, D1: 2.391652, AvgLat: 20.823ms, LR: 1.0e-05, time: 3684
+steps: 82500, episodes: 3300, mean reward: 1899.81, D1: 2.597070, AvgLat: 22.631ms, LR: 1.0e-05, time: 3791
+steps: 85000, episodes: 3400, mean reward: 2146.53, D1: 2.205160, AvgLat: 19.201ms, LR: 1.0e-05, time: 3891
+steps: 87500, episodes: 3500, mean reward: 2068.95, D1: 2.327770, AvgLat: 20.281ms, LR: 1.0e-05, time: 3993
+steps: 90000, episodes: 3600, mean reward: 1995.44, D1: 2.445757, AvgLat: 21.307ms, LR: 1.0e-05, time: 4097
+steps: 92500, episodes: 3700, mean reward: 2032.69, D1: 2.392838, AvgLat: 20.842ms, LR: 1.0e-05, time: 4205
+steps: 95000, episodes: 3800, mean reward: 2000.40, D1: 2.443026, AvgLat: 21.280ms, LR: 1.0e-05, time: 4306
+steps: 97500, episodes: 3900, mean reward: 2136.42, D1: 2.220861, AvgLat: 19.350ms, LR: 1.0e-05, time: 4405
+steps: 100000, episodes: 4000, mean reward: 1992.34, D1: 2.450096, AvgLat: 21.326ms, LR: 1.0e-05, time: 4504
+steps: 102500, episodes: 4100, mean reward: 2062.64, D1: 2.331546, AvgLat: 20.301ms, LR: 1.0e-06, time: 4620
+steps: 105000, episodes: 4200, mean reward: 2004.94, D1: 2.437200, AvgLat: 21.215ms, LR: 1.0e-06, time: 4735
+steps: 107500, episodes: 4300, mean reward: 1960.55, D1: 2.507089, AvgLat: 21.846ms, LR: 1.0e-06, time: 4846
+steps: 110000, episodes: 4400, mean reward: 2032.03, D1: 2.390262, AvgLat: 20.810ms, LR: 1.0e-06, time: 4950
+steps: 112500, episodes: 4500, mean reward: 1992.87, D1: 2.458866, AvgLat: 21.390ms, LR: 1.0e-06, time: 5056
+steps: 115000, episodes: 4600, mean reward: 1946.18, D1: 2.527211, AvgLat: 22.021ms, LR: 1.0e-06, time: 5157
+steps: 117500, episodes: 4700, mean reward: 2022.59, D1: 2.406385, AvgLat: 20.948ms, LR: 1.0e-06, time: 5263
+steps: 120000, episodes: 4800, mean reward: 1952.53, D1: 2.517240, AvgLat: 21.915ms, LR: 1.0e-06, time: 5368
+steps: 122500, episodes: 4900, mean reward: 2097.71, D1: 2.274871, AvgLat: 19.819ms, LR: 1.0e-06, time: 5474
+steps: 125000, episodes: 5000, mean reward: 2062.13, D1: 2.340239, AvgLat: 20.381ms, LR: 1.0e-06, time: 5576
+steps: 127500, episodes: 5100, mean reward: 2013.44, D1: 2.419529, AvgLat: 21.065ms, LR: 1.0e-06, time: 5677
+steps: 130000, episodes: 5200, mean reward: 1882.24, D1: 2.637417, AvgLat: 22.953ms, LR: 1.0e-06, time: 5779
+steps: 132500, episodes: 5300, mean reward: 2073.16, D1: 2.323098, AvgLat: 20.241ms, LR: 1.0e-06, time: 5886
+steps: 135000, episodes: 5400, mean reward: 1976.90, D1: 2.481990, AvgLat: 21.608ms, LR: 1.0e-06, time: 5988
+steps: 137500, episodes: 5500, mean reward: 2051.48, D1: 2.356096, AvgLat: 20.519ms, LR: 1.0e-06, time: 6092
+steps: 140000, episodes: 5600, mean reward: 2026.33, D1: 2.402408, AvgLat: 20.934ms, LR: 1.0e-06, time: 6197
+steps: 142500, episodes: 5700, mean reward: 1898.56, D1: 2.602604, AvgLat: 22.646ms, LR: 1.0e-06, time: 6300
+steps: 145000, episodes: 5800, mean reward: 1979.90, D1: 2.478587, AvgLat: 21.564ms, LR: 1.0e-06, time: 6404
+steps: 147500, episodes: 5900, mean reward: 1950.80, D1: 2.510973, AvgLat: 21.878ms, LR: 1.0e-06, time: 6502
+steps: 150000, episodes: 6000, mean reward: 1994.03, D1: 2.456154, AvgLat: 21.391ms, LR: 1.0e-06, time: 6606
+steps: 152500, episodes: 6100, mean reward: 2033.83, D1: 2.388222, AvgLat: 20.801ms, LR: 1.0e-06, time: 6712
+steps: 155000, episodes: 6200, mean reward: 2042.75, D1: 2.370354, AvgLat: 20.651ms, LR: 1.0e-06, time: 6816
+steps: 157500, episodes: 6300, mean reward: 2047.96, D1: 2.362392, AvgLat: 20.563ms, LR: 1.0e-06, time: 6916
+steps: 160000, episodes: 6400, mean reward: 1974.16, D1: 2.490815, AvgLat: 21.670ms, LR: 1.0e-06, time: 7016
+steps: 162500, episodes: 6500, mean reward: 2024.22, D1: 2.407260, AvgLat: 20.937ms, LR: 1.0e-06, time: 7119
+steps: 165000, episodes: 6600, mean reward: 2066.72, D1: 2.332240, AvgLat: 20.327ms, LR: 1.0e-06, time: 7223
+steps: 167500, episodes: 6700, mean reward: 2078.31, D1: 2.299130, AvgLat: 20.017ms, LR: 1.0e-06, time: 7326
+steps: 170000, episodes: 6800, mean reward: 1927.72, D1: 2.563435, AvgLat: 22.313ms, LR: 1.0e-06, time: 7428
+steps: 172500, episodes: 6900, mean reward: 2014.07, D1: 2.420148, AvgLat: 21.088ms, LR: 1.0e-06, time: 7531
+steps: 175000, episodes: 7000, mean reward: 1981.99, D1: 2.475063, AvgLat: 21.537ms, LR: 1.0e-06, time: 7634
+steps: 177500, episodes: 7100, mean reward: 2050.92, D1: 2.360775, AvgLat: 20.541ms, LR: 1.0e-06, time: 7739
+steps: 180000, episodes: 7200, mean reward: 1971.65, D1: 2.485985, AvgLat: 21.657ms, LR: 1.0e-06, time: 7839
+steps: 182500, episodes: 7300, mean reward: 2070.73, D1: 2.329526, AvgLat: 20.279ms, LR: 1.0e-06, time: 7944
+steps: 185000, episodes: 7400, mean reward: 1944.35, D1: 2.529730, AvgLat: 22.037ms, LR: 1.0e-06, time: 8046
+steps: 187500, episodes: 7500, mean reward: 2123.98, D1: 2.228439, AvgLat: 19.413ms, LR: 1.0e-06, time: 8144
+steps: 190000, episodes: 7600, mean reward: 1997.05, D1: 2.449336, AvgLat: 21.327ms, LR: 1.0e-06, time: 8249
+steps: 192500, episodes: 7700, mean reward: 2025.74, D1: 2.399941, AvgLat: 20.894ms, LR: 1.0e-06, time: 8364
+steps: 195000, episodes: 7800, mean reward: 1889.42, D1: 2.624806, AvgLat: 22.851ms, LR: 1.0e-06, time: 8469
+steps: 197500, episodes: 7900, mean reward: 1976.95, D1: 2.478359, AvgLat: 21.594ms, LR: 1.0e-06, time: 8570
+steps: 200000, episodes: 8000, mean reward: 1964.17, D1: 2.503364, AvgLat: 21.785ms, LR: 1.0e-06, time: 8671
+Held-out evaluation: {"latency": {"mean": 0.020267548063529824, "std": 0.014101029795796943, "ci95_half_width": 0.0023031681999801674, "n_periods": 144}, "d1": {"mean": 2.3258767498385947e-06, "std": 1.6179901111127888e-06, "ci95_half_width": 2.642717181484222e-07, "n_periods": 144}, "deadline_miss_ratio": {"mean": 0.9187037037037038, "std": 0.06059101703997064, "ci95_half_width": 0.009896532783195204, "n_periods": 144}, "tardiness": {"mean": 0.0025665517291485313, "std": 0.0016703137160248612, "ci95_half_width": 0.0002728179069507273, "n_periods": 144}, "reward": {"mean": 344.7289448695797, "std": 167.5537006056519, "ci95_half_width": 27.36710443225648, "n_periods": 144}}
+...Finished total of 8000 episodes.
+[MAPPO] 在 full 模式下的训练与数据保存已完成。

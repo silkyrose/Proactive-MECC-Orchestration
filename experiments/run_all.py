@@ -13,11 +13,11 @@ def run_experiments_and_plot():
     # 🧪 核心实验矩阵配置 (完全保留你的原始配置)
     # ==============================================================================
     experiments = [
-        # --- 【实验组 1：SOTA 究极对决】 ---
+        # --- 【实验组 1：原四配置受控比较】 ---
         {"mode": "full", "algo": "MADDPG", "scheduler": "SUP", "desc": "Proposed (完整的解耦架构)"},
-        {"mode": "pure", "algo": "MAPPO", "scheduler": "SUP", "desc": "SOTA 1 (TMC 2025顶刊基线)"},
-        {"mode": "pure", "algo": "Pred_MADDPG", "scheduler": "SUP", "desc": "SOTA 2 (端到端预测融合基线)"},
-        {"mode": "full", "algo": "MAPPO", "scheduler": "SUP", "desc": "Proposed (适配更强网络的解耦架构)"},
+        {"mode": "pure", "algo": "MAPPO", "scheduler": "SUP", "desc": "MAPPO + SUP（内部控制）"},
+        {"mode": "pure", "algo": "Pred_MADDPG", "scheduler": "SUP", "desc": "Pred-MADDPG + SUP（预测特征内部控制）"},
+        {"mode": "full", "algo": "MAPPO", "scheduler": "SUP", "desc": "Full MAPPO + SUP（求解器替换）"},
 
         # --- 【实验组 2：正交消融实验】 ---
         {"mode": "full", "algo": "MADDPG", "scheduler": "SUP", "desc": "Proposed: 完整的耦合架构"},
@@ -92,7 +92,7 @@ def run_experiments_and_plot():
         try:
             if os.path.exists("plot_new.py"):
                 # check=False 意味着即使单张图画失败了，也不会引发异常导致程序崩溃中止，依然会继续尝试画后面的图
-                print("\n📈 [Plotting] 正在绘制: 实验组 1 (SOTA 性能对比图)...")
+                print("\n📈 [Plotting] 正在绘制: 实验组 1 (原四配置受控比较图)...")
                 subprocess.run("python plot_new.py --target sota", shell=True, check=False)
 
                 print("\n📈 [Plotting] 正在绘制: 实验组 2 (正交消融实验图)...")

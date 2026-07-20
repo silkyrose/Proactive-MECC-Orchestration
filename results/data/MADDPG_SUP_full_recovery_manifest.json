@@ -1,0 +1,91 @@
+{
+  "created_utc": "2026-07-20T02:33:24.736376+00:00",
+  "purpose": "legacy optimization-trajectory recovery only",
+  "formal_equal_budget_evidence": false,
+  "configuration": {
+    "algorithm": "MADDPG",
+    "scheduler": "SUP",
+    "mode": "full",
+    "episodes": 8000,
+    "summary_interval_episodes": 100,
+    "seed": 11,
+    "hidden_units": 64,
+    "batch_size": 64,
+    "gamma": 0.95
+  },
+  "input_relative_path": "exp/fair_rerun/reviewer_r3_equal_budget_10w/provisioning_inputs.npz",
+  "input_sha256": "f1ff98d7e9dbad5f2c558e77cc571d1d7d51a5804c5979700cdfded8c858425e",
+  "no_interpolation_or_seed_selection": true,
+  "metrics": {
+    "latency": {
+      "points": 80,
+      "min": 0.0018369305061564035,
+      "max": 0.0019252430827933654,
+      "mean": 0.0018807010993744724,
+      "final": 0.0018373184884113805,
+      "source_sha256": "5c1cbac02abb7b6e6f06ba81b8f628ed64c2628130dd4872524f5e906c354506",
+      "installed_sha256": "5c1cbac02abb7b6e6f06ba81b8f628ed64c2628130dd4872524f5e906c354506",
+      "installed_relative_path": "exp/maddpg-master/maddpg-master/experiments/learning_curves/MADDPG_SUP_full_latency.pkl"
+    },
+    "d1": {
+      "points": 80,
+      "min": 1.2915736911356337e-06,
+      "max": 2.3825614139493922e-05,
+      "mean": 8.144588575030004e-06,
+      "final": 1.2915736911356337e-06,
+      "source_sha256": "35e2847f3a07d32ef072055027a2e422410c3e4c236bdc12e0408bd4183f22f1",
+      "installed_sha256": "35e2847f3a07d32ef072055027a2e422410c3e4c236bdc12e0408bd4183f22f1",
+      "installed_relative_path": "exp/maddpg-master/maddpg-master/experiments/learning_curves/MADDPG_SUP_full_d1.pkl"
+    },
+    "tardiness": {
+      "points": 80,
+      "min": 2.5353440875608803e-05,
+      "max": 4.1642678474675746e-05,
+      "mean": 3.257841814828243e-05,
+      "final": 2.6606390615987424e-05,
+      "source_sha256": "cc683739ea4b069c9caccf40c0b2037cbf6c02f24ebe5fd24f2bc2cd369230a2",
+      "installed_sha256": "cc683739ea4b069c9caccf40c0b2037cbf6c02f24ebe5fd24f2bc2cd369230a2",
+      "installed_relative_path": "exp/maddpg-master/maddpg-master/experiments/learning_curves/MADDPG_SUP_full_tardiness.pkl"
+    },
+    "rewards": {
+      "points": 80,
+      "min": 3409.8783108173875,
+      "max": 3409.885981153499,
+      "mean": 3409.8822711713156,
+      "final": 3409.8857699321024,
+      "source_sha256": "828fb0a23c9b21ca6e74eec074545be8840ebb6581a4c887e8e15c224d581007",
+      "installed_sha256": "828fb0a23c9b21ca6e74eec074545be8840ebb6581a4c887e8e15c224d581007",
+      "installed_relative_path": "exp/maddpg-master/maddpg-master/experiments/learning_curves/MADDPG_SUP_full_rewards.pkl"
+    },
+    "comm": {
+      "points": 80,
+      "min": 0.234375,
+      "max": 0.234375,
+      "mean": 0.234375,
+      "final": 0.234375,
+      "source_sha256": "c49ca320fa1a1f177f00231aebba2e7ca952a3beb2a08b2311d3e794b6e4aa1e",
+      "installed_sha256": "c49ca320fa1a1f177f00231aebba2e7ca952a3beb2a08b2311d3e794b6e4aa1e",
+      "installed_relative_path": "exp/maddpg-master/maddpg-master/experiments/learning_curves/MADDPG_SUP_full_comm.pkl"
+    },
+    "memory": {
+      "points": 80,
+      "min": 602.5544140625,
+      "max": 3075.0241015625,
+      "mean": 1841.517640625,
+      "final": 3075.0241015625,
+      "source_sha256": "a434d6e2cd735a49d67f9b7e5ad3cc80e9fe1024e031d54a27b85e4b15bd4071",
+      "installed_sha256": "a434d6e2cd735a49d67f9b7e5ad3cc80e9fe1024e031d54a27b85e4b15bd4071",
+      "installed_relative_path": "exp/maddpg-master/maddpg-master/experiments/learning_curves/MADDPG_SUP_full_memory.pkl"
+    },
+    "time": {
+      "points": 80,
+      "min": 0.0048667979240417485,
+      "max": 0.01660264015197754,
+      "mean": 0.008279621720314026,
+      "final": 0.008397824764251709,
+      "source_sha256": "3f0acee60575a6da55d6ebceeb8b91da6d8f88d46e4fe3b35ed9fbcec5c1478a",
+      "installed_sha256": "3f0acee60575a6da55d6ebceeb8b91da6d8f88d46e4fe3b35ed9fbcec5c1478a",
+      "installed_relative_path": "exp/maddpg-master/maddpg-master/experiments/learning_curves/MADDPG_SUP_full_time.pkl"
+    }
+  }
+}

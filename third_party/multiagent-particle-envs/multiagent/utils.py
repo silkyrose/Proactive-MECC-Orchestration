@@ -67,7 +67,8 @@ def gather_action(self):
 
         # 计算利用率
         agent.lu = agent.a_lambda / agent.u
-        agent.lu_s = agent.lu / max(1, agent.machinenum)
+        # u is the node's total effective capacity; do not multiply it by machine count.
+        agent.lu_s = agent.lu
 
         # 更新状态
         agent.state.lu_s = agent.lu_s
@@ -79,11 +80,17 @@ def gather_action(self):
         loop_count = 0
         max_loops = len(agent.a_jobs) + 1
 
-        if agent.state.lu_s >= 1.0 and len(agent.a_jobs) > 0:
+        while agent.state.lu_s >= 1.0 and len(agent.a_jobs) > 0:
             loop_count += 1
             if loop_count > max_loops:  # 死循环保护
                 break
 
+            if not getattr(self, 'cloud_fallback', True):
+                # No-fallback ablation: retain the infeasible local assignment
+                # and expose the overload through latency and reward penalties.
+                agent.state.need = True
+                agent.state.willing = False
+                break
             if agent.id == cloud_id:
                 # Cloud 过载，记录日志但不崩溃
                 # print(f"Cloud overloaded: lu_s={agent.state.lu_s}")
@@ -103,34 +110,13 @@ def gather_action(self):
 
             # 重新计算
             agent.lu = agent.a_lambda / agent.u
-            agent.state.lu_s = agent.lu / max(1, agent.machinenum)
+            agent.state.lu_s = agent.lu
 
         # 资源状态更新
         # 这里你可以保留之前的逻辑，或者简化
         if agent.state.lu_s >= 1.0:
             agent.state.need = True
 
-
-def calculate_delay(self):
-    total_latency = 0
-
-    for agent in self.agents:
-        # 这里的 lambda 是处理后的实际到达率，u 是计算出的服务率
-        lam = agent.a_lambda
-        mu = agent.u
-
-        # 避免分母为 0 或负载超过 1 的情况（虽然你在 gather_action 里处理了云卸载）
-        if mu > lam + 0.01:  # 留一点点 buffer
-            agent.delay = 1.0 / (mu - lam)
-        else:
-            # 【重要】如果 Agent 作死让 u < lambda，给它一个巨大的固定延迟（比如 10秒）
-            # 这就是强化学习的“撞墙”反馈
-            agent.delay = 10.0
-
-        agent.total_node_delay = agent.delay * lam
-        total_latency += agent.total_node_delay
-
-    return total_latency
 
 def update_state(self):
     # Count all jobs and recalculate the resource remand

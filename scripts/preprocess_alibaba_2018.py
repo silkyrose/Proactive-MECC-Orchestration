@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Build the deterministic 10,000-row reproducibility inputs used by the paper."""
+"""Regenerate the separate DAG scheduling inputs from Alibaba batch_task.csv.
+
+The authoritative 10,000-row aggregate MARL input is committed separately and
+is deliberately not overwritten by this scheduling-layer preprocessor.
+"""
 
 from __future__ import annotations
 
@@ -153,8 +157,8 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(workflows.values())
 
-    # Compatibility file consumed by multiagent/scenarios/simple_reference.py.
-    with (args.output / "MAjobinput.csv").open("w", encoding="utf-8", newline="") as handle:
+    # Scheduling-only aggregate summary; this does not overwrite the committed MARL input.
+    with (args.output / "scheduling_MAjobinput.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
         for workflow in workflows.values():
             writer.writerow(
@@ -181,13 +185,14 @@ def main() -> None:
         for index, count in enumerate(arrivals):
             writer.writerow([int(t_min + index * width), count])
 
-    seeds = list(range(10))
+    seeds = [11, 23, 37, 41, 53, 67, 79, 83, 97, 109]
     (args.output / "seeds.txt").write_text("\n".join(map(str, seeds)) + "\n", encoding="utf-8")
     metadata = {
         "raw_file": args.raw.name,
         "raw_size_bytes": args.raw.stat().st_size,
         "raw_sha256": sha256(args.raw),
-        "selected_rows": selected_rows,
+        "layer": "separate DAG scheduling study",
+        "selected_raw_rows": selected_rows,
         "retained_dag_rows": len(retained),
         "workflow_count": len(workflows),
         "arrival_bins": args.bins,

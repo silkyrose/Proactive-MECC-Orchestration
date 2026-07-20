@@ -1,0 +1,6 @@
+{
+  "status": "complete",
+  "seed": 41,
+  "algo": "MAPPO",
+  "mode": "pure"
+}

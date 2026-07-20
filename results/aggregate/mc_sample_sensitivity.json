@@ -1,0 +1,72 @@
+{
+  "seed": 20260719,
+  "critical_fractile": 0.9666666666666667,
+  "reference_samples": 10000,
+  "periods": 288,
+  "rows": [
+    {
+      "samples": 50,
+      "mean_capacity": 539.5555555555555,
+      "mean_abs_deviation_from_10000": 6.0,
+      "max_abs_deviation_from_10000": 21.0,
+      "exact_match_fraction": 0.03819444444444445,
+      "mean_runtime_ms_288_periods": 100.99801
+    },
+    {
+      "samples": 100,
+      "mean_capacity": 540.9375,
+      "mean_abs_deviation_from_10000": 4.381944444444445,
+      "max_abs_deviation_from_10000": 16.0,
+      "exact_match_fraction": 0.0763888888888889,
+      "mean_runtime_ms_288_periods": 93.25983499999997
+    },
+    {
+      "samples": 250,
+      "mean_capacity": 541.96875,
+      "mean_abs_deviation_from_10000": 2.71875,
+      "max_abs_deviation_from_10000": 11.0,
+      "exact_match_fraction": 0.10069444444444445,
+      "mean_runtime_ms_288_periods": 95.98285000000004
+    },
+    {
+      "samples": 500,
+      "mean_capacity": 542.2430555555555,
+      "mean_abs_deviation_from_10000": 1.9652777777777777,
+      "max_abs_deviation_from_10000": 8.0,
+      "exact_match_fraction": 0.1423611111111111,
+      "mean_runtime_ms_288_periods": 104.84123499999995
+    },
+    {
+      "samples": 1000,
+      "mean_capacity": 542.09375,
+      "mean_abs_deviation_from_10000": 1.2604166666666667,
+      "max_abs_deviation_from_10000": 4.0,
+      "exact_match_fraction": 0.24305555555555555,
+      "mean_runtime_ms_288_periods": 101.98374499999997
+    },
+    {
+      "samples": 2000,
+      "mean_capacity": 542.2708333333334,
+      "mean_abs_deviation_from_10000": 0.7430555555555556,
+      "max_abs_deviation_from_10000": 3.0,
+      "exact_match_fraction": 0.4201388888888889,
+      "mean_runtime_ms_288_periods": 115.79229499999997
+    },
+    {
+      "samples": 5000,
+      "mean_capacity": 542.2118055555555,
+      "mean_abs_deviation_from_10000": 0.3715277777777778,
+      "max_abs_deviation_from_10000": 2.0,
+      "exact_match_fraction": 0.6423611111111112,
+      "mean_runtime_ms_288_periods": 147.93345999999997
+    },
+    {
+      "samples": 10000,
+      "mean_capacity": 542.2430555555555,
+      "mean_abs_deviation_from_10000": 0.0,
+      "max_abs_deviation_from_10000": 0.0,
+      "exact_match_fraction": 1.0,
+      "mean_runtime_ms_288_periods": 203.8784550000001
+    }
+  ]
+}

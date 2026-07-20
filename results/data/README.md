@@ -1,0 +1,5 @@
+# Result data
+
+This directory retains the original learning-curve files used by the four manuscript experiment groups. The files are historical optimization diagnostics; equal-budget claims use the separate ten-seed frozen-policy package under `results/reviewer_r3_equal_budget_10seed/` and `results/aggregate/`.
+
+A later 100-episode diagnostic had overwritten `MADDPG_SUP_full_{latency,d1,tardiness,rewards}.pkl` with one saved summary. Those files are replaced here by one uninterrupted 8,000-episode recovery run (80 summaries, seed 11) so the retained proposed curve is a line rather than an isolated point. No point was copied, interpolated, extrapolated, or selected across seeds. Exact hashes and the disclosed recovery settings are in `MADDPG_SUP_full_recovery_manifest.json`. The recovery trace is not used as formal equal-budget or confidence-interval evidence.
