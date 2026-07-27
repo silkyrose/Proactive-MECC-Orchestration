@@ -1,170 +1,194 @@
+"""Branching MADQN baseline for five MultiDiscrete destination heads."""
+
 import numpy as np
-import random
 import tensorflow.compat.v1 as tf
 
 tf.disable_v2_behavior()
-import maddpg.common.tf_util as U
 
-from maddpg.common.distributions import make_pdtype
+import maddpg.common.tf_util as U
 from maddpg import AgentTrainer
 from maddpg.trainer.replay_buffer import ReplayBuffer
 
 
-def make_update_exp(vals, target_vals):
-    polyak = 1.0 - 1e-2
-    expression = []
-    for var, var_target in zip(sorted(vals, key=lambda v: v.name), sorted(target_vals, key=lambda v: v.name)):
-        expression.append(var_target.assign(polyak * var_target + (1.0 - polyak) * var))
-    expression = tf.group(*expression)
-    return U.function([], [], updates=[expression])
+def _paired_vars(source_vars, target_vars):
+    source = sorted(source_vars, key=lambda value: value.name)
+    target = sorted(target_vars, key=lambda value: value.name)
+    if len(source) != len(target):
+        raise ValueError(
+            'Source/target variable counts differ: %d versus %d'
+            % (len(source), len(target)))
+    return list(zip(source, target))
 
 
-def q_train_dqn(make_obs_ph_n, act_space_n, q_index, q_func, optimizer, grad_norm_clipping=None, scope="trainer",
-                reuse=None, num_units=256, lr_ph=None):
-    with tf.variable_scope(scope, reuse=reuse):
-        act_pdtype_n = [make_pdtype(act_space) for act_space in act_space_n]
-        obs_ph_n = make_obs_ph_n
-        act_ph_n = [act_pdtype_n[i].sample_placeholder([None], name="action" + str(i)) for i in range(len(act_space_n))]
-        target_ph = tf.placeholder(tf.float32, [None], name="target")
+def _soft_update(source_vars, target_vars, tau):
+    ops = [
+        target.assign((1.0 - tau) * target + tau * source)
+        for source, target in _paired_vars(source_vars, target_vars)
+    ]
+    return U.function([], [], updates=[tf.group(*ops)])
 
-        # 对于 MADQN (独立 DQN)，只使用本地的 observation
-        q_input = obs_ph_n[q_index]
 
-        # 🌟 核心修复 1：提前转换数据类型
-        current_act = tf.cast(act_ph_n[q_index], tf.float32)
-
-        # 🌟 核心修复 2：放弃会导致维度爆炸(85)的 param_shape，严格对齐真实动作的维度(6)
-        action_dim = int(current_act.shape[1])
-
-        # Q Network (输出对应动作维度的 Q 值)
-        q_values = q_func(q_input, action_dim, scope="q_func", num_units=num_units)
-        q_func_vars = U.scope_vars(U.absolute_scope_name("q_func"))
-
-        # Target Network
-        target_q_values = q_func(q_input, action_dim, scope="target_q_func", num_units=num_units)
-        target_q_func_vars = U.scope_vars(U.absolute_scope_name("target_q_func"))
-
-        # 动作选择机制 (获取真实采取动作的 Q 值)
-        # 将 MultiDiscrete 的 one-hot 动作乘以 Q 值得到所选动作的 Q
-        # 🌟 修复: 强制将动作占位符转换为 float32
-        current_act = tf.cast(act_ph_n[q_index], tf.float32)
-        q_selected = tf.reduce_sum(q_values * current_act, axis=1)
-
-        # 损失计算: MSE(Q_target - Q_selected)
-        q_loss = tf.reduce_mean(tf.square(q_selected - target_ph))
-
-        optimize_expr = U.minimize_and_clip(optimizer, q_loss, q_func_vars, grad_norm_clipping)
-
-        inputs = obs_ph_n + act_ph_n + [target_ph]
-        if lr_ph is not None:
-            inputs.append(lr_ph)
-
-        train = U.function(inputs=inputs, outputs=q_loss, updates=[optimize_expr])
-        update_target_q = make_update_exp(q_func_vars, target_q_func_vars)
-
-        # 动作评估节点
-        eval_q = U.function(inputs=[q_input], outputs=q_values)
-        eval_target_q = U.function(inputs=[q_input], outputs=target_q_values)
-
-        return train, update_target_q, {'eval_q': eval_q, 'eval_target_q': eval_target_q}
+def _hard_update(source_vars, target_vars):
+    ops = [
+        target.assign(source)
+        for source, target in _paired_vars(source_vars, target_vars)
+    ]
+    return U.function([], [], updates=[tf.group(*ops)])
 
 
 class MADQNAgentTrainer(AgentTrainer):
-    def __init__(self, name, model, obs_shape_n, act_space_n, agent_index, args):
+    """Independent five-branch DQN for one agent."""
+
+    def __init__(self, name, model, obs_shape_n, act_space_n,
+                 agent_index, args):
         self.name = name
-        self.n = len(obs_shape_n)
-        self.agent_index = agent_index
+        self.agent_index = int(agent_index)
         self.args = args
-        self.act_space_n = act_space_n
+        self.update_every = int(getattr(args, 'update_every', 10))
+        self.target_tau = float(getattr(args, 'target_tau', 0.01))
 
-        obs_ph_n = []
-        for i in range(self.n):
-            obs_ph_n.append(U.BatchInput(obs_shape_n[i], name="observation" + str(i)).get())
+        action_space = act_space_n[self.agent_index]
+        if not hasattr(action_space, 'nvec'):
+            raise TypeError('MADQN requires MultiDiscrete action spaces')
+        self.nvec = np.asarray(action_space.nvec, dtype=np.int32)
+        self.num_heads = int(len(self.nvec))
+        total_q_dim = int(np.sum(self.nvec))
 
-        self.lr_ph = tf.placeholder(tf.float32, shape=[], name="learning_rate")
-        optimizer = tf.train.AdamOptimizer(learning_rate=self.lr_ph)
+        self.obs_ph = U.BatchInput(
+            obs_shape_n[self.agent_index], name='observation').get()
+        self.action_ph = tf.placeholder(
+            tf.int32, [None, self.num_heads], name='action')
+        self.target_ph = tf.placeholder(
+            tf.float32, [None], name='target')
+        self.lr_ph = tf.placeholder(
+            tf.float32, shape=[], name='learning_rate')
 
-        # 初始化 DQN
-        self.q_train, self.q_update, self.q_debug = q_train_dqn(
-            scope=self.name,
-            make_obs_ph_n=obs_ph_n,
-            act_space_n=act_space_n,
-            q_index=agent_index,
-            q_func=model,
-            optimizer=optimizer,
-            grad_norm_clipping=0.5,
-            num_units=args.num_units,
-            lr_ph=self.lr_ph
-        )
+        with tf.variable_scope(self.name):
+            q_flat = model(
+                self.obs_ph, total_q_dim,
+                scope='q_func', num_units=args.num_units)
+            q_vars = U.scope_vars(
+                U.absolute_scope_name('q_func'), trainable_only=True)
+            q_heads = tf.split(
+                q_flat, self.nvec.tolist(), axis=-1)
+
+            action_columns = tf.unstack(self.action_ph, axis=-1)
+            selected_q = []
+            for head, column, categories in zip(
+                    q_heads, action_columns, self.nvec):
+                one_hot = tf.one_hot(
+                    column, depth=int(categories), dtype=tf.float32)
+                selected_q.append(
+                    tf.reduce_sum(head * one_hot, axis=1))
+            q_selected = tf.add_n(selected_q)
+
+            greedy_action = tf.stack([
+                tf.argmax(head, axis=1, output_type=tf.int32)
+                for head in q_heads
+            ], axis=-1)
+
+            td_error = q_selected - self.target_ph
+            q_loss = tf.reduce_mean(
+                U.huber_loss(td_error, delta=10.0))
+            optimizer = tf.train.AdamOptimizer(
+                learning_rate=self.lr_ph,
+                name='%s_q_adam' % self.name)
+            train_op = U.minimize_and_clip(
+                optimizer, q_loss, q_vars,
+                float(getattr(args, 'grad_clip', 0.5)))
+
+            target_flat = model(
+                self.obs_ph, total_q_dim,
+                scope='target_q_func', num_units=args.num_units)
+            target_vars = U.scope_vars(
+                U.absolute_scope_name('target_q_func'),
+                trainable_only=True)
+            target_heads = tf.split(
+                target_flat, self.nvec.tolist(), axis=-1)
+            target_max_q = tf.add_n([
+                tf.reduce_max(head, axis=1)
+                for head in target_heads
+            ])
+
+            self.train_fn = U.function(
+                [self.obs_ph, self.action_ph,
+                 self.target_ph, self.lr_ph],
+                q_loss, updates=[train_op])
+            self.greedy_fn = U.function(
+                [self.obs_ph], greedy_action)
+            self.target_max_fn = U.function(
+                [self.obs_ph], target_max_q)
+            self.q_update = _soft_update(
+                q_vars, target_vars, self.target_tau)
+            self.q_hard_update = _hard_update(
+                q_vars, target_vars)
 
         self.replay_buffer = ReplayBuffer(1e6)
-        self.max_replay_buffer_len = args.batch_size * args.max_episode_len
+        self.max_replay_buffer_len = int(args.batch_size)
         self.replay_sample_index = None
 
-    def action(self, obs):
-        """
-        动作选择：直接返回 Q 网络输出。
-        外层的 train.py 会统一处理 Epsilon-Greedy 探索和动作格式转换。
-        """
-        q_vals = self.q_debug['eval_q'](obs[None])[0]
-        return q_vals
+    def initialize_targets(self):
+        self.q_hard_update()
 
-    # def action(self, obs, epsilon=0.05):
-    #     """
-    #     动作选择：Epsilon-Greedy 策略
-    #     针对 MultiDiscrete 空间进行适配
-    #     """
-    #     if np.random.rand() < epsilon:
-    #         # 随机探索
-    #         act_pdtype = make_pdtype(self.act_space_n[self.agent_index])
-    #         return act_pdtype.sample()
-    #     else:
-    #         # 贪婪利用
-    #         q_vals = self.q_debug['eval_q'](obs[None])[0]
-    #         # 根据网络输出构建对应的确定性动作
-    #         # 此处简单处理：网络输出本身就是对各动作维度的倾向性，通过 argmax/gumbel 等转换为合法动作
-    #         # 在该框架中，可以直接返回 q_vals，外层会有 pdfromflat 处理，或手动转 one-hot
-    #         return q_vals
+    def action(self, obs):
+        return np.asarray(
+            self.greedy_fn(
+                np.asarray(obs, dtype=np.float32)[None])[0],
+            dtype=np.int32)
+
+    def deterministic_action(self, obs):
+        return self.action(obs)
 
     def experience(self, obs, act, rew, new_obs, done, terminal):
-        self.replay_buffer.add(obs, act, rew, new_obs, float(done))
+        self.replay_buffer.add(
+            np.asarray(obs, dtype=np.float32),
+            np.asarray(act, dtype=np.int32),
+            float(rew),
+            np.asarray(new_obs, dtype=np.float32),
+            float(done or terminal))
 
     def preupdate(self):
         self.replay_sample_index = None
 
     def update(self, agents, t, learning_rate=None):
+        del agents
         if len(self.replay_buffer) < self.max_replay_buffer_len:
-            return
-        if not t % 100 == 0:
-            return
+            return None
+        if t <= 0 or t % self.update_every != 0:
+            return None
 
-        if learning_rate is None:
-            learning_rate = self.args.lr
+        lr = (
+            float(self.args.lr)
+            if learning_rate is None
+            else float(learning_rate)
+        )
+        index = self.replay_buffer.make_index(
+            int(self.args.batch_size))
+        obs, act, rew, obs_next, done = (
+            self.replay_buffer.sample_index(index))
 
-        self.replay_sample_index = self.replay_buffer.make_index(self.args.batch_size)
-        index = self.replay_sample_index
+        obs = np.asarray(obs, dtype=np.float32)
+        act = np.asarray(act, dtype=np.int32)
+        rew = np.asarray(rew, dtype=np.float32)
+        obs_next = np.asarray(obs_next, dtype=np.float32)
+        done = np.asarray(done, dtype=np.float32)
 
-        obs_n, obs_next_n, act_n = [], [], []
-        for i in range(self.n):
-            obs, act, rew, obs_next, done = agents[i].replay_buffer.sample_index(index)
-            obs_n.append(obs)
-            obs_next_n.append(obs_next)
-            act_n.append(act)
-        obs, act, rew, obs_next, done = self.replay_buffer.sample_index(index)
+        max_q_next = np.asarray(
+            self.target_max_fn(obs_next), dtype=np.float32)
+        target_q = (
+            rew
+            + float(self.args.gamma)
+            * (1.0 - done)
+            * max_q_next
+        )
 
-        # 计算 Target Q (基于 Double DQN 或者普通 DQN 逻辑)
-        # 取 next_obs 的最大 Target Q 值
-        target_q_next_vals = self.q_debug['eval_target_q'](obs_next_n[self.agent_index])
-
-        # 简化处理：对于 MultiDiscrete 空间，近似取各个子维度最大值的和或均值
-        # 这里用最大值代表 next state 的整体预期回报
-        max_q_next = np.max(target_q_next_vals, axis=1)
-        target_q = rew + self.args.gamma * (1.0 - done) * max_q_next
-
-        # 训练网络
-        q_loss = self.q_train(*(obs_n + act_n + [target_q, learning_rate]))
-
-        # 软更新目标网络
+        q_loss = self.train_fn(obs, act, target_q, lr)
         self.q_update()
 
-        return [q_loss, q_loss, np.mean(target_q), np.mean(rew), np.mean(max_q_next), np.std(target_q)]
+        return [
+            float(q_loss),
+            float(np.mean(target_q)),
+            float(np.mean(rew)),
+            float(np.mean(max_q_next)),
+            float(np.std(target_q)),
+        ]

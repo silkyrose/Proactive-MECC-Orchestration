@@ -1,283 +1,440 @@
 import numpy as np
-import random
 import tensorflow.compat.v1 as tf
-tf.disable_v2_behavior()
-import maddpg.common.tf_util as U
 
-from maddpg.common.distributions import make_pdtype
+tf.disable_v2_behavior()
+
+import maddpg.common.tf_util as U
 from maddpg import AgentTrainer
+from maddpg.common.distributions import make_pdtype
 from maddpg.trainer.replay_buffer import ReplayBuffer
+
+MATH_REVISION = 'user-ttur-c2-a4-factorized-kl005-v39'
+ACTOR_KL_BETA = 0.05
+ACTOR_KL_HEAD_REDUCTION = 'mean'
+CRITIC_HUBER_DELTA = 1.0
+TWIN_CRITIC_LOSS_REDUCTION = 'mean'
 
 
 def discount_with_dones(rewards, dones, gamma):
     discounted = []
-    r = 0
+    running = 0.0
     for reward, done in zip(rewards[::-1], dones[::-1]):
-        r = reward + gamma*r
-        r = r*(1.-done)
-        discounted.append(r)
+        running = float(reward) + gamma * running * (1.0 - float(done))
+        discounted.append(running)
     return discounted[::-1]
 
-def make_update_exp(vals, target_vals):
-    polyak = 1.0 - 1e-3
-    expression = []
-    for var, var_target in zip(sorted(vals, key=lambda v: v.name), sorted(target_vals, key=lambda v: v.name)):
-        expression.append(var_target.assign(polyak * var_target + (1.0-polyak) * var))
-    expression = tf.group(*expression)
-    return U.function([], [], updates=[expression])
+
+def _paired_vars(source_vars, target_vars):
+    source = sorted(source_vars, key=lambda value: value.name)
+    target = sorted(target_vars, key=lambda value: value.name)
+    if len(source) != len(target):
+        raise ValueError(
+            'Source/target variable counts differ: %d versus %d' %
+            (len(source), len(target)))
+    return list(zip(source, target))
+
+
+def make_update_exp(source_vars, target_vars, tau):
+    """Create a Polyak update with target <- (1-tau) target + tau source."""
+    assignments = [
+        target.assign((1.0 - tau) * target + tau * source)
+        for source, target in _paired_vars(source_vars, target_vars)
+    ]
+    return U.function([], [], updates=[tf.group(*assignments)])
+
+
+def make_hard_update_exp(source_vars, target_vars):
+    assignments = [
+        target.assign(source)
+        for source, target in _paired_vars(source_vars, target_vars)
+    ]
+    return U.function([], [], updates=[tf.group(*assignments)])
+
 
 def _action_features(pdtype, action):
-    """Use a non-ordinal one-hot representation inside every critic."""
+    """Represent MultiDiscrete destinations as non-ordinal one-hot vectors."""
     if hasattr(pdtype, 'ncats'):
         columns = tf.unstack(tf.cast(action, tf.int32), axis=-1)
-        one_hots = [tf.one_hot(column, int(ncat), dtype=tf.float32)
-                    for column, ncat in zip(columns, pdtype.ncats)]
+        one_hots = [
+            tf.one_hot(column, int(ncat), dtype=tf.float32)
+            for column, ncat in zip(columns, pdtype.ncats)
+        ]
         return tf.concat(one_hots, axis=-1)
     return tf.cast(action, tf.float32)
 
-#p_train主要为了建立actor p_func生成actor,  q_func生成Q critic
-# p_func 和 q_func都是由model: mple_model 传进来的，都是生成一个网络
-def p_train(make_obs_ph_n, act_space_n, p_index, p_func, q_func, optimizer, grad_norm_clipping=None, local_q_func=False, num_units=64, scope="trainer", reuse=None, lr_ph=None):
+
+def _straight_through_action_features(logits, pdtype, temperature=1.0):
+    """Deterministic straight-through categorical action features.
+
+    Forward pass:
+        hard argmax for every destination head.
+
+    Backward pass:
+        gradient of the corresponding temperature-softmax.
+
+    No Gumbel/random noise is injected here. Exploration already happens in
+    train.py through the single explicit epsilon-greedy behavior process, so
+    adding a second stochastic process inside the actor gradient only raises
+    gradient variance and can push an already-good policy away from its mode.
+    """
+    if not hasattr(pdtype, 'ncats'):
+        raise TypeError(
+            'Stable discrete MADDPG expects MultiDiscrete action heads')
+
+    split_sizes = [int(value) for value in pdtype.ncats]
+    heads = tf.split(logits, split_sizes, axis=-1)
+    features = []
+
+    for head in heads:
+        soft = tf.nn.softmax(
+            head / float(temperature), axis=-1)
+        hard_index = tf.argmax(
+            head, axis=-1, output_type=tf.int32)
+        hard = tf.one_hot(
+            hard_index,
+            depth=int(head.shape[-1]),
+            dtype=tf.float32)
+        features.append(
+            tf.stop_gradient(hard - soft) + soft)
+
+    return tf.concat(features, axis=-1)
+
+
+def p_train(make_obs_ph_n, act_space_n, p_index, p_func, q_func,
+            optimizer, grad_norm_clipping=None, local_q_func=False,
+            num_units=64, scope='trainer', reuse=None, lr_ph=None,
+            target_tau=0.01):
     with tf.variable_scope(scope, reuse=reuse):
-        # create distribtuions
-        act_pdtype_n = [make_pdtype(act_space) for act_space in act_space_n]
-        # set up placeholders
+        act_pdtype_n = [make_pdtype(space) for space in act_space_n]
         obs_ph_n = make_obs_ph_n
-        act_ph_n = [act_pdtype_n[i].sample_placeholder([None], name="action"+str(i)) for i in range(len(act_space_n))]
+        act_ph_n = [
+            act_pdtype_n[i].sample_placeholder(
+                [None], name='action%d' % i)
+            for i in range(len(act_space_n))
+        ]
 
         p_input = obs_ph_n[p_index]
-        # 用当前的agent的obs调用p_func生成actor，p是一个输出层的tensor，
-        # 根据输出的分布采样得到动作act_sample（wrap parameters in distribution）
-        p = p_func(p_input, int(act_pdtype_n[p_index].param_shape()[0]), scope="p_func", num_units=num_units)
-        p_func_vars = U.scope_vars(U.absolute_scope_name("p_func"))
+        param_dim = int(act_pdtype_n[p_index].param_shape()[0])
+        logits = p_func(
+            p_input, param_dim, scope='p_func', num_units=num_units)
+        p_func_vars = U.scope_vars(
+            U.absolute_scope_name('p_func'), trainable_only=True)
+        act_pd = act_pdtype_n[p_index].pdfromflat(logits)
 
-        # wrap parameters in distribution
-        act_pd = act_pdtype_n[p_index].pdfromflat(p)
-        act_sample = act_pd.sample()
-
+        mode_action = act_pd.mode()
         p_reg = tf.reduce_mean(tf.square(act_pd.flatparam()))
 
-        act_input_n = [_action_features(pdtype, action)
-                       for pdtype, action in zip(act_pdtype_n, act_ph_n)]
-        # Hard indices are executed; the actor receives gradients through a
-        # straight-through Gumbel-softmax one-hot relaxation.
-        if hasattr(act_pd, 'sample_straight_through'):
-            act_input_n[p_index] = act_pd.sample_straight_through(temperature=1.0)
-        else:
-            act_input_n[p_index] = tf.cast(act_pd.sample(), tf.float32)
+        action_features_n = [
+            _action_features(pdtype, action)
+            for pdtype, action in zip(act_pdtype_n, act_ph_n)
+        ]
+        action_features_n[p_index] = _straight_through_action_features(
+            logits, act_pdtype_n[p_index], temperature=1.0)
 
-        # print("p_train begin concat")
-        i = 0
-        for obs_ph in obs_ph_n:
-            a, b = obs_ph.shape
-            if i == 0:
-                q_input = obs_ph
-            else:
-                q_input = tf.concat([q_input, obs_ph], 1)
-            i += 1
-
-        for act_input in act_input_n:
-            q_input = tf.concat([q_input, act_input], 1)
-
-        # q_input = tf.concat(obs_ph_n + act_input_n, 1)
         if local_q_func:
-            # 🌟 修改 1：强制转换动作类型，防止 SADDPG 报错
-            q_input = tf.concat([obs_ph_n[p_index], tf.cast(act_input_n[p_index], tf.float32)], 1)
-        # generat Q critic q是输出层的tensor, 其实就是q value，取负值就是loss
-        q = q_func(q_input, 1, scope="q_func", reuse=True, num_units=num_units)[:,0]
-        pg_loss = -tf.reduce_mean(q)
+            q_input = tf.concat(
+                [obs_ph_n[p_index], action_features_n[p_index]], axis=1)
+        else:
+            q_input = tf.concat(obs_ph_n + action_features_n, axis=1)
 
-        loss = pg_loss + p_reg * 1e-3
+        # 强制 Actor 只使用第一个 Critic (q_func_1) 的梯度进行上升
+        q_value = q_func(
+            q_input, 1, scope='q_func_1', reuse=True,
+            num_units=num_units)[:, 0]
+        policy_gradient_loss = -tf.reduce_mean(q_value)
 
-        optimize_expr = U.minimize_and_clip(optimizer, loss, p_func_vars, grad_norm_clipping)
+        target_logits = p_func(
+            p_input, param_dim, scope='target_p_func',
+            num_units=num_units)
+        target_p_vars = U.scope_vars(
+            U.absolute_scope_name('target_p_func'), trainable_only=True)
+        target_pd = act_pdtype_n[p_index].pdfromflat(target_logits)
+        target_act = U.function([obs_ph_n[p_index]], target_pd.mode())
 
-        # 【修改点】：如果传入了 lr_ph，需要将其加入inputs列表
+        # === 正确的 MultiDiscrete KL 散度约束 ===
+        split_sizes = [int(value) for value in act_pdtype_n[p_index].ncats]
+        current_heads = tf.split(logits, split_sizes, axis=-1)
+        target_heads = tf.split(tf.stop_gradient(target_logits), split_sizes, axis=-1)
+
+        kl_divergences = []
+        for c_head, t_head in zip(current_heads, target_heads):
+            soft_current = tf.nn.softmax(c_head, axis=-1)
+            soft_target = tf.nn.softmax(t_head, axis=-1)
+
+            kl = tf.reduce_sum(
+                soft_target * (tf.math.log(soft_target + 1e-8) - tf.math.log(soft_current + 1e-8)),
+                axis=-1
+            )
+            kl_divergences.append(kl)
+
+        # Average over both batch samples and the five independent heads.
+        # Summing the heads would make beta=0.05 behave like roughly 0.25.
+        mean_kl = tf.reduce_mean(
+            tf.stack(kl_divergences, axis=-1))
+
+        # User-selected mild trust-region coefficient.
+        beta = ACTOR_KL_BETA
+
+        loss = (
+            policy_gradient_loss
+            + 1e-3 * p_reg
+            + beta * mean_kl
+        )
+
+        optimize_expr = U.minimize_and_clip(
+            optimizer, loss, p_func_vars, grad_norm_clipping)
+
         inputs = obs_ph_n + act_ph_n
         if lr_ph is not None:
             inputs.append(lr_ph)
+        train = U.function(inputs=inputs, outputs=loss,
+                           updates=[optimize_expr])
+        act = U.function([obs_ph_n[p_index]], mode_action)
+        mode_act = U.function([obs_ph_n[p_index]], mode_action)
+        p_values = U.function([obs_ph_n[p_index]], logits)
 
-        # Create callable functions
-        # 这里是把一个train训练函数赋值给critic 并立即执行
-        train = U.function(inputs=inputs, outputs=loss, updates=[optimize_expr])
-        # act函数立即执行
-        act = U.function(inputs=[obs_ph_n[p_index]], outputs=act_sample)
-        p_values = U.function([obs_ph_n[p_index]], p)
-        mode_act = U.function(inputs=[obs_ph_n[p_index]], outputs=act_pd.mode())
+        soft_update = make_update_exp(
+            p_func_vars, target_p_vars, tau=float(target_tau))
+        hard_update = make_hard_update_exp(p_func_vars, target_p_vars)
 
-        # target network
-        target_p = p_func(p_input, int(act_pdtype_n[p_index].param_shape()[0]), scope="target_p_func", num_units=num_units)
-        target_p_func_vars = U.scope_vars(U.absolute_scope_name("target_p_func"))
-        #更新actor target网络 （更新actor）
-        update_target_p = make_update_exp(p_func_vars, target_p_func_vars)
+        debug = {
+            'p_values': p_values,
+            'mode_act': mode_act,
+            'target_act': target_act,
+        }
+        return act, train, soft_update, hard_update, debug
 
-        target_act_sample = act_pdtype_n[p_index].pdfromflat(target_p).sample()
-        target_act = U.function(inputs=[obs_ph_n[p_index]], outputs=target_act_sample)
 
-        return act, train, update_target_p, {'p_values': p_values, 'target_act': target_act, 'mode_act': mode_act}
-
-def q_train(make_obs_ph_n, act_space_n, q_index, q_func, optimizer, grad_norm_clipping=None, local_q_func=False, scope="trainer", reuse=None, num_units=64, lr_ph=None):
+def q_train(make_obs_ph_n, act_space_n, q_index, q_func, optimizer,
+            grad_norm_clipping=None, local_q_func=False, scope='trainer',
+            reuse=None, num_units=64, lr_ph=None, target_tau=0.01):
     with tf.variable_scope(scope, reuse=reuse):
-        # create distribtuions
-        act_pdtype_n = [make_pdtype(act_space) for act_space in act_space_n]
-        # set up placeholders
+        act_pdtype_n = [make_pdtype(space) for space in act_space_n]
         obs_ph_n = make_obs_ph_n
-        act_ph_n = [act_pdtype_n[i].sample_placeholder([None], name="action"+str(i)) for i in range(len(act_space_n))]
-        target_ph = tf.placeholder(tf.float32, [None], name="target")
+        act_ph_n = [
+            act_pdtype_n[i].sample_placeholder(
+                [None], name='action%d' % i)
+            for i in range(len(act_space_n))
+        ]
+        target_ph = tf.placeholder(tf.float32, [None], name='target')
 
-        # print("begin concat")
-        i = 0
-        for obs_ph in obs_ph_n:
-            a,b = obs_ph.shape
-            if i==0:
-                q_input = obs_ph
-            else:
-                q_input = tf.concat([q_input,obs_ph],1)
-            i+=1
-
-        act_input_n = [_action_features(pdtype, action)
-                       for pdtype, action in zip(act_pdtype_n, act_ph_n)]
-        for act_input in act_input_n:
-            q_input = tf.concat([q_input, act_input], 1)
-
-        # q_input = tf.concat(obs_ph_n + act_ph_n, 1)
+        action_features_n = [
+            _action_features(pdtype, action)
+            for pdtype, action in zip(act_pdtype_n, act_ph_n)
+        ]
         if local_q_func:
-            # 🌟 修改 2：提前防御，将 Critic 的动作也强转
-            q_input = tf.concat([obs_ph_n[q_index], act_input_n[q_index]], 1)
-        q = q_func(q_input, 1, scope="q_func", num_units=num_units)[:,0] #generate the critic??
-        q_func_vars = U.scope_vars(U.absolute_scope_name("q_func"))
+            q_input = tf.concat(
+                [obs_ph_n[q_index], action_features_n[q_index]], axis=1)
+        else:
+            q_input = tf.concat(obs_ph_n + action_features_n, axis=1)
 
-        # 恢复为标准的 MSE (MADDPG 底层自带 grad_norm_clipping=0.5，绝对安全)
-        q_loss = tf.reduce_mean(tf.square(q - target_ph))
+        # === 核心增加：实例化双在线 Critic ===
+        q_value_1 = q_func(q_input, 1, scope='q_func_1', num_units=num_units)[:, 0]
+        q_value_2 = q_func(q_input, 1, scope='q_func_2', num_units=num_units)[:, 0]
 
-        # 恢复原本的正则化
-        q_reg = tf.reduce_mean(tf.square(q))
+        q_func_vars_1 = U.scope_vars(U.absolute_scope_name('q_func_1'), trainable_only=True)
+        q_func_vars_2 = U.scope_vars(U.absolute_scope_name('q_func_2'), trainable_only=True)
+        q_func_vars = q_func_vars_1 + q_func_vars_2
+
+        # Robust Twin-Q regression. Average the two critics so introducing
+        # Q2 does not silently double the critic gradient scale.
+        td_error_1 = q_value_1 - target_ph
+        td_error_2 = q_value_2 - target_ph
+
+        q_loss_1 = tf.reduce_mean(
+            U.huber_loss(
+                td_error_1,
+                delta=CRITIC_HUBER_DELTA))
+        q_loss_2 = tf.reduce_mean(
+            U.huber_loss(
+                td_error_2,
+                delta=CRITIC_HUBER_DELTA))
+
+        q_reg_1 = tf.reduce_mean(tf.square(q_value_1))
+        q_reg_2 = tf.reduce_mean(tf.square(q_value_2))
+
+        q_loss = 0.5 * (q_loss_1 + q_loss_2)
+        q_reg = 0.5 * (q_reg_1 + q_reg_2)
         loss = q_loss + 1e-3 * q_reg
 
+        optimize_expr = U.minimize_and_clip(
+            optimizer, loss, q_func_vars,
+            grad_norm_clipping)
 
-        optimize_expr = U.minimize_and_clip(optimizer, loss, q_func_vars, grad_norm_clipping)
-
-        # 【修改点】：如果传入了 lr_ph，需要将其加入inputs列表
         inputs = obs_ph_n + act_ph_n + [target_ph]
         if lr_ph is not None:
             inputs.append(lr_ph)
+        train = U.function(inputs=inputs, outputs=loss, updates=[optimize_expr])
+        q_values = U.function(obs_ph_n + act_ph_n, [q_value_1, q_value_2])
 
-        # Create callable functions
-        train = U.function(inputs=inputs, outputs=loss, updates=[optimize_expr]) #generate the critic
-        q_values = U.function(obs_ph_n + act_ph_n, q)
+        # === 核心增加：实例化双目标 Critic ===
+        target_q_1 = q_func(q_input, 1, scope='target_q_func_1', num_units=num_units)[:, 0]
+        target_q_2 = q_func(q_input, 1, scope='target_q_func_2', num_units=num_units)[:, 0]
 
-        # target network
-        target_q = q_func(q_input, 1, scope="target_q_func", num_units=num_units)[:,0]
-        target_q_func_vars = U.scope_vars(U.absolute_scope_name("target_q_func"))
-        # target critic network
-        update_target_q = make_update_exp(q_func_vars, target_q_func_vars)
+        target_q_vars_1 = U.scope_vars(U.absolute_scope_name('target_q_func_1'), trainable_only=True)
+        target_q_vars_2 = U.scope_vars(U.absolute_scope_name('target_q_func_2'), trainable_only=True)
+        target_q_vars = target_q_vars_1 + target_q_vars_2
 
-        target_q_values = U.function(obs_ph_n + act_ph_n, target_q)
+        target_q_values = U.function(obs_ph_n + act_ph_n, [target_q_1, target_q_2])
 
-        return train, update_target_q, {'q_values': q_values, 'target_q_values': target_q_values}
+        soft_update = make_update_exp(q_func_vars, target_q_vars, tau=float(target_tau))
+        hard_update = make_hard_update_exp(q_func_vars, target_q_vars)
+
+        return train, soft_update, hard_update, {
+            'q_values': q_values,
+            'target_q_values': target_q_values,
+        }
+
 
 class MADDPGAgentTrainer(AgentTrainer):
-    def __init__(self, name, model, obs_shape_n, act_space_n, agent_index, args, local_q_func=False):
+    """Discrete MADDPG for five workflow-destination categorical heads."""
+
+    def __init__(self, name, model, obs_shape_n, act_space_n, agent_index,
+                 args, local_q_func=False):
         self.name = name
         self.n = len(obs_shape_n)
         self.agent_index = agent_index
         self.args = args
-        obs_ph_n = []
-        for i in range(self.n):
-            obs_ph_n.append(U.BatchInput(obs_shape_n[i], name="observation" + str(i)).get())
+        self.update_every = int(getattr(args, 'update_every', 4))
+        self.target_tau = float(getattr(args, 'target_tau', 0.01))
+        self.policy_delay = max(
+            int(getattr(args, 'policy_delay', 2)), 1)
+        self.critic_update_count = 0
+        self.last_p_loss = float('nan')
 
-        # 1. 创建学习率占位符
-        self.lr_ph = tf.placeholder(tf.float32, shape=[], name="learning_rate")
+        obs_ph_n = [
+            U.BatchInput(obs_shape_n[i], name='observation%d' % i).get()
+            for i in range(self.n)
+        ]
+        # Actor and critic need independent step sizes. A shared 1e-3 rate
+        # makes the actor move as aggressively as the critic and was one source
+        # of policy regression after good intermediate solutions.
+        self.q_lr_ph = tf.placeholder(
+            tf.float32, shape=[], name='%s_critic_learning_rate' % name)
+        self.p_lr_ph = tf.placeholder(
+            tf.float32, shape=[], name='%s_actor_learning_rate' % name)
 
-        # 2. 使用占位符创建唯一的优化器
-        optimizer = tf.train.AdamOptimizer(learning_rate=self.lr_ph)
+        q_optimizer = tf.train.AdamOptimizer(
+            learning_rate=self.q_lr_ph, name='%s_q_adam' % name)
+        p_optimizer = tf.train.AdamOptimizer(
+            learning_rate=self.p_lr_ph, name='%s_p_adam' % name)
 
-        # Create all the functions necessary to train the model
-        self.q_train, self.q_update, self.q_debug = q_train(
+        (self.q_train, self.q_update, self.q_hard_update,
+         self.q_debug) = q_train(
             scope=self.name,
             make_obs_ph_n=obs_ph_n,
             act_space_n=act_space_n,
             q_index=agent_index,
             q_func=model,
-            optimizer=optimizer,  # 【修正】：传入上面创建的 optimizer
-            grad_norm_clipping=0.5,
+            optimizer=q_optimizer,
+            grad_norm_clipping=float(getattr(args, 'grad_clip', 0.5)),
             local_q_func=local_q_func,
             num_units=args.num_units,
-            lr_ph=self.lr_ph  # 传入占位符
+            lr_ph=self.q_lr_ph,
+            target_tau=self.target_tau,
         )
 
-        self.act, self.p_train, self.p_update, self.p_debug = p_train(
+        (self.act, self.p_train, self.p_update, self.p_hard_update,
+         self.p_debug) = p_train(
             scope=self.name,
             make_obs_ph_n=obs_ph_n,
             act_space_n=act_space_n,
             p_index=agent_index,
             p_func=model,
             q_func=model,
-            optimizer=optimizer,  # 【修正】：传入上面创建的 optimizer
-            grad_norm_clipping=0.5,
+            optimizer=p_optimizer,
+            grad_norm_clipping=float(getattr(args, 'grad_clip', 0.5)),
             local_q_func=local_q_func,
             num_units=args.num_units,
-            lr_ph=self.lr_ph  # 传入占位符
+            lr_ph=self.p_lr_ph,
+            target_tau=self.target_tau,
         )
 
-        # Create experience buffer
         self.replay_buffer = ReplayBuffer(1e6)
-        # 修复：将门槛降至 batch_size，只要经验池里够抽一次 batch，就开始训练
-        self.max_replay_buffer_len = args.batch_size
+        self.max_replay_buffer_len = int(args.batch_size)
         self.replay_sample_index = None
 
+    def initialize_targets(self):
+        """Hard-copy online networks after variable initialization."""
+        self.p_hard_update()
+        self.q_hard_update()
+
     def action(self, obs):
-        # print("entering maddpg agent trainer action")
-        return self.act(obs[None])[0]
+        return np.asarray(self.act(obs[None])[0], dtype=np.int32)
 
     def deterministic_action(self, obs):
-        return self.p_debug['mode_act'](obs[None])[0]
+        return np.asarray(
+            self.p_debug['mode_act'](obs[None])[0], dtype=np.int32)
 
     def experience(self, obs, act, rew, new_obs, done, terminal):
-        # Store transition in the replay buffer.
-        self.replay_buffer.add(obs, act, rew, new_obs, float(done))
+        self.replay_buffer.add(
+            np.asarray(obs, dtype=np.float32),
+            np.asarray(act, dtype=np.int32),
+            float(rew),
+            np.asarray(new_obs, dtype=np.float32),
+            float(done or terminal))
 
     def preupdate(self):
         self.replay_sample_index = None
 
-    def update(self, agents, t, learning_rate=None):
-        if len(self.replay_buffer) < self.max_replay_buffer_len:  # replay buffer is not large enough
-            return
-        if not t % 100 == 0:  # only update every 100 steps
-            return
+    def update(
+            self, agents, t, learning_rate=None,
+            actor_learning_rate=None, critic_learning_rate=None):
+        if len(self.replay_buffer) < self.max_replay_buffer_len:
+            return None
+        if t <= 0 or t % self.update_every != 0:
+            return None
 
-        # 【修正】：如果未传入 lr，使用默认的 args.lr
-        if learning_rate is None:
-            learning_rate = self.args.lr
+        if critic_learning_rate is None:
+            critic_learning_rate = float(learning_rate) if learning_rate is not None else float(
+                getattr(self.args, 'critic_lr', self.args.lr))
+        if actor_learning_rate is None:
+            actor_learning_rate = float(learning_rate) if learning_rate is not None else float(
+                getattr(self.args, 'actor_lr', self.args.lr))
+
+        lengths = [len(agent.replay_buffer) for agent in agents]
+        if min(lengths) < self.args.batch_size:
+            return None
 
         self.replay_sample_index = self.replay_buffer.make_index(self.args.batch_size)
-        # collect replay sample from all agents
-        obs_n = []
-        obs_next_n = []
-        act_n = []
         index = self.replay_sample_index
-        for i in range(self.n):
-            obs, act, rew, obs_next, done = agents[i].replay_buffer.sample_index(index)
-            obs_n.append(obs)
-            obs_next_n.append(obs_next)
-            act_n.append(act)
-        obs, act, rew, obs_next, done = self.replay_buffer.sample_index(index)
 
-        # train q network
-        num_sample = 1
-        target_q = 0.0
-        for i in range(num_sample):
-            target_act_next_n = [agents[i].p_debug['target_act'](obs_next_n[i]) for i in range(self.n)]
-            target_q_next = self.q_debug['target_q_values'](*(obs_next_n + target_act_next_n))
-            target_q += rew + self.args.gamma * (1.0 - done) * target_q_next
-        target_q /= num_sample
+        obs_n, obs_next_n, act_n = [], [], []
+        for agent in agents:
+            obs, act, _, obs_next, _ = agent.replay_buffer.sample_index(index)
+            obs_n.append(np.asarray(obs, dtype=np.float32))
+            obs_next_n.append(np.asarray(obs_next, dtype=np.float32))
+            act_n.append(np.asarray(act, dtype=np.int32))
 
-        # 传入 learning_rate
-        q_loss = self.q_train(*(obs_n + act_n + [target_q, learning_rate]))
+        _, _, rew, _, done = self.replay_buffer.sample_index(index)
+        rew = np.asarray(rew, dtype=np.float32)
+        done = np.asarray(done, dtype=np.float32)
 
-        # train p network
-        p_loss = self.p_train(*(obs_n + act_n + [learning_rate]))
+        target_act_next_n = [
+            agent.p_debug['target_act'](obs_next_n[i])
+            for i, agent in enumerate(agents)
+        ]
 
-        self.p_update()
+        # === 核心增加：接收双目标 Q，并取 Min 压制高估 ===
+        target_q_next_1, target_q_next_2 = self.q_debug['target_q_values'](*(obs_next_n + target_act_next_n))
+        target_q_next_min = np.minimum(target_q_next_1, target_q_next_2)
+        target_q = rew + self.args.gamma * (1.0 - done) * target_q_next_min
+
+        q_loss = self.q_train(*(obs_n + act_n + [target_q, float(critic_learning_rate)]))
         self.q_update()
+        self.critic_update_count += 1
 
-        return [q_loss, p_loss, np.mean(target_q), np.mean(rew), np.mean(target_q_next), np.std(target_q)]
+        actor_updated = (self.critic_update_count % self.policy_delay == 0)
+        if actor_updated:
+            p_loss = self.p_train(*(obs_n + act_n + [float(actor_learning_rate)]))
+            self.p_update()
+            self.last_p_loss = float(p_loss)
+
+        return [
+            float(q_loss),
+            float(self.last_p_loss),
+            float(np.mean(target_q)),
+            float(np.mean(rew)),
+            float(np.mean(target_q_next_min)),
+            float(np.std(target_q)),
+        ]

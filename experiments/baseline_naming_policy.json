@@ -1,0 +1,17 @@
+{
+  "policy": "Visible manuscript and figure labels must not use SOTA.",
+  "legacy_case_ids_retained_for_path_compatibility": [
+    "sota_proposed_maddpg_full_sup",
+    "sota_mappo_pure_sup",
+    "sota_pred_maddpg_pure_sup",
+    "sota_mappo_full_sup"
+  ],
+  "visible_labels": {
+    "sota_proposed_maddpg_full_sup": "Proposed MADDPG + Forecast-MC",
+    "sota_mappo_pure_sup": "MAPPO, fixed capacity",
+    "sota_pred_maddpg_pure_sup": "Prediction-augmented MADDPG",
+    "sota_mappo_full_sup": "MAPPO + Forecast-MC"
+  },
+  "section_title": "Learning-based baseline comparison",
+  "disclosure": "Baselines are constructed within the common simulator and scheduling interface and are not claimed as exact reproductions of every mechanism in the original publications."
+}

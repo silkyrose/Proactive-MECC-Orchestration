@@ -32,7 +32,7 @@ def softmax(x, axis=None):
 
 
 def is_placeholder(x):
-    return type(x) is tf.Tensor and len(x.op.inputs) == 0
+    return isinstance(x, tf.Tensor) and x.op.type in ('Placeholder', 'PlaceholderWithDefault')
 
 # ================================================================
 # Inputs
@@ -138,18 +138,21 @@ def huber_loss(x, delta=1.0):
 
 
 def minimize_and_clip(optimizer, objective, var_list, clip_val=10):
-    """Minimized `objective` using `optimizer` w.r.t. variables in
-    `var_list` while ensure the norm of the gradients for each
-    variable is clipped to `clip_val`
-    """    
+    """Minimize an objective with one global gradient-norm bound.
+
+    Per-variable clipping lets the aggregate update grow with the number of
+    tensors.  Global clipping gives MADDPG and MAPPO the intended, comparable
+    optimization bound and filters disconnected variables explicitly.
+    """
+    gradients = optimizer.compute_gradients(objective, var_list=var_list)
+    valid = [(grad, var) for grad, var in gradients if grad is not None]
+    if not valid:
+        raise ValueError('No gradients were produced for the requested variables')
     if clip_val is None:
-        return optimizer.minimize(objective, var_list=var_list)
-    else:
-        gradients = optimizer.compute_gradients(objective, var_list=var_list)
-        for i, (grad, var) in enumerate(gradients):
-            if grad is not None:
-                gradients[i] = (tf.clip_by_norm(grad, clip_val), var)
-        return optimizer.apply_gradients(gradients)
+        return optimizer.apply_gradients(valid)
+    grads, variables = zip(*valid)
+    clipped, _ = tf.clip_by_global_norm(grads, clip_val)
+    return optimizer.apply_gradients(zip(clipped, variables))
 
 
 # ================================================================
@@ -162,10 +165,11 @@ def get_session():
 
 
 def make_session(num_cpu):
-    """Returns a session that will use <num_cpu> CPU's only"""
+    """Return a TF1 session with bounded CPU use and safe GPU allocation."""
     tf_config = tf.compat.v1.ConfigProto(
         inter_op_parallelism_threads=num_cpu,
         intra_op_parallelism_threads=num_cpu)
+    tf_config.gpu_options.allow_growth = True
     return tf.compat.v1.Session(config=tf_config)
 
 
@@ -175,13 +179,20 @@ def single_threaded_session():
 
 
 ALREADY_INITIALIZED = set()
+_INITIALIZED_GRAPH = None
 
 
 def initialize():
-    """Initialize all the uninitialized variables in the global scope."""
+    """Initialize variables belonging to the current default graph only."""
+    global ALREADY_INITIALIZED, _INITIALIZED_GRAPH
+    graph = tf.get_default_graph()
+    if graph is not _INITIALIZED_GRAPH:
+        ALREADY_INITIALIZED = set()
+        _INITIALIZED_GRAPH = graph
     new_variables = set(tf.global_variables()) - ALREADY_INITIALIZED
-    get_session().run(tf.variables_initializer(new_variables))
-    ALREADY_INITIALIZED.update(new_variables)
+    if new_variables:
+        get_session().run(tf.variables_initializer(list(new_variables)))
+        ALREADY_INITIALIZED.update(new_variables)
 
 
 # ================================================================
@@ -235,8 +246,10 @@ def load_state(fname, saver=None):
 
 
 def save_state(fname, saver=None):
-    """Save all the variables in the current session to the location <fname>"""
-    os.makedirs(os.path.dirname(fname), exist_ok=True)
+    """Save all variables from the current session to <fname>."""
+    directory = os.path.dirname(fname)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
     if saver is None:
         saver = tf.train.Saver()
     saver.save(get_session(), fname)

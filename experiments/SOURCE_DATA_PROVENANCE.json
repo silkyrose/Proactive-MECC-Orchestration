@@ -1,0 +1,9 @@
+{
+  "upstream_program": "Alibaba Cluster Trace Program",
+  "official_repository": "https://github.com/alibaba/clusterdata",
+  "official_v2018_schema": "https://github.com/alibaba/clusterdata/blob/master/cluster-trace-v2018/trace_2018.md",
+  "processed_runtime_file": "data/processed/MAjobinput.csv",
+  "processed_file_status": "project-specific derived aggregate table; not an official verbatim Alibaba filename",
+  "required_provenance_artifact": "data/processed/MAjobinput.csv.provenance.json when rebuilt from raw/aggregate input",
+  "version_warning": "The exact Alibaba trace version must be stated according to the actual raw source used; it is not inferred from the processed four-column file."
+}
