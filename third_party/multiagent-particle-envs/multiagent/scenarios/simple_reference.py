@@ -18,16 +18,15 @@ def _resolve_trace_path():
     candidates = []
     for parent in here.parents:
         candidates.extend([
+            parent / 'data' / 'MAjobinput_used.csv',
             parent / 'data' / 'MAjobinput.csv',
-            parent / 'data' / 'processed' / 'MAjobinput.csv',
         ])
     for candidate in candidates:
         if candidate.is_file():
             return candidate
     raise FileNotFoundError(
         'Required aggregate workflow input was not found. Expected '
-        'data/MAjobinput.csv or data/processed/MAjobinput.csv '
-        'in a project parent.'
+        'data/MAjobinput_used.csv or data/MAjobinput.csv in a project parent.'
     )
 
 
@@ -224,14 +223,48 @@ class Scenario(BaseScenario):
         agent.lu = rho
         agent.lu_s = rho
 
+        # Deadline metrics are evaluated over the workflows actually executed
+        # on this destination in the current decision slot.
+        evaluated_jobs = list(getattr(agent, 'a_jobs', []))
+
+        tardiness_values_ms = []
         misses = 0
-        evaluated_jobs = getattr(agent, 'a_jobs', [])
+
         for job in evaluated_jobs:
-            job.completion_time = agent.latency * 1000.0
-            tardiness = max(0.0, job.completion_time - job.deadline)
-            misses += int(tardiness > 0.0)
-        agent.deadline_misses = misses
-        agent.deadline_total = len(evaluated_jobs)
+            # Simulator latency is stored in seconds, while deadlines use ms.
+            job.completion_time = float(agent.latency) * 1000.0
+
+            tardiness_ms = max(
+                0.0,
+                float(job.completion_time) - float(job.deadline),
+            )
+
+            tardiness_values_ms.append(tardiness_ms)
+            misses += int(tardiness_ms > 0.0)
+
+        agent.deadline_misses = int(misses)
+        agent.deadline_total = int(len(evaluated_jobs))
+
+        # Raw reporting metrics in milliseconds.
+        agent.tardiness_sum_ms = float(
+            np.sum(tardiness_values_ms)
+            if tardiness_values_ms else 0.0
+        )
+
+        agent.tardiness_mean_ms = float(
+            np.mean(tardiness_values_ms)
+            if tardiness_values_ms else 0.0
+        )
+
+        agent.tardiness_max_ms = float(
+            np.max(tardiness_values_ms)
+            if tardiness_values_ms else 0.0
+        )
+
+        # Reward-scale quantity retained separately from the raw metric.
+        agent.executed_tardiness_penalty = float(
+            0.5 * agent.tardiness_mean_ms / 1000.0
+        )
 
     def update_world_performance(self, world, rebuild_loads=False):
         if rebuild_loads:
@@ -505,9 +538,30 @@ class Scenario(BaseScenario):
             'capacity_ceiling': float(
                 getattr(world, 'cloud_capacity', DEFAULT_CLOUD_CAPACITY) if agent.is_cloud else
                 getattr(world, 'edge_capacity_ceiling', DEFAULT_EDGE_CAPACITY_CEILING)),
-            'tardiness': float(getattr(agent, 'tardiness_penalty', 0.0)),
-            'deadline_misses': int(getattr(agent, 'deadline_misses', 0)),
-            'deadline_total': int(getattr(agent, 'deadline_total', 0)),
+            # Raw deadline metrics for held-out evaluation.
+            # The backward-compatible key "tardiness" now means the mean raw
+            # tardiness of workflows executed at this node, in milliseconds.
+            'tardiness': float(
+                getattr(agent, 'tardiness_mean_ms', 0.0)
+            ),
+            'tardiness_mean_ms': float(
+                getattr(agent, 'tardiness_mean_ms', 0.0)
+            ),
+            'tardiness_sum_ms': float(
+                getattr(agent, 'tardiness_sum_ms', 0.0)
+            ),
+            'tardiness_max_ms': float(
+                getattr(agent, 'tardiness_max_ms', 0.0)
+            ),
+            'tardiness_penalty': float(
+                getattr(agent, 'executed_tardiness_penalty', 0.0)
+            ),
+            'deadline_misses': int(
+                getattr(agent, 'deadline_misses', 0)
+            ),
+            'deadline_total': int(
+                getattr(agent, 'deadline_total', 0)
+            ),
             'active_task_count': int(getattr(agent, 'deadline_total', 0)),
             'provisioning_updated': int(bool(getattr(agent, 'provisioning_updated', False))),
             'provisioning_action': int(getattr(agent, 'executed_provisioning_action', 0)),

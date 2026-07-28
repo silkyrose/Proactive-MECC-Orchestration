@@ -18,7 +18,7 @@ except ImportError:
     scipy_stats = None
 
 
-PLOT_VERSION = 'reviewer-complete-figures-v40'
+PLOT_VERSION = 'reviewer-complete-figures-v40.1'
 EXPECTED_PROTOCOL = 'reviewer-complete-eft-v40'
 CORE_SEEDS = [11, 23, 37, 41, 53]
 SECONDARY_SEEDS = [11, 23, 37]
@@ -172,8 +172,8 @@ TRAJECTORY_METRICS = [
         r'$D_1$ ($\times 10^{-6}$)',
         ['d1.pkl']),
     (
-        'tardiness',
-        'Soft-deadline tardiness',
+        'tardiness_penalty',
+        'Soft-deadline tardiness penalty',
         'Penalty cost',
         ['tardiness.pkl']),
     (
@@ -194,7 +194,11 @@ FINAL_METRICS = [
         'Deadline miss ratio',
         '%',
         100.0),
-    ('tardiness', 'Tardiness penalty', '', 1.0),
+    (
+        'tardiness_penalty',
+        'Tardiness penalty',
+        'Penalty cost',
+        1.0),
     ('team_return', 'Team return', '', 1.0),
     (
         'degradation_rate',
@@ -704,7 +708,7 @@ def render_group(
         if metric in [
                 'latency',
                 'd1',
-                'tardiness']:
+                'tardiness_penalty']:
             ax.set_ylim(bottom=0)
 
     handles, labels = (
@@ -768,6 +772,58 @@ def _load_evaluation_run(run_dir):
             != EXPECTED_PROTOCOL):
         return None
     return manifest, summary
+
+
+def _summary_metric_payload(
+        summary, metric, run_dir):
+    """Return an unambiguous held-out metric payload.
+
+    `tardiness_penalty` must be written explicitly by the evaluator.
+    The legacy key `tardiness` is intentionally not accepted because it may
+    represent raw tardiness time rather than reward-side penalty cost.
+    """
+    if metric == 'team_return':
+        payload = summary.get(
+            'team_return',
+            summary.get('reward'))
+    else:
+        payload = summary.get(metric)
+
+    if payload is None:
+        if metric == 'tardiness_penalty':
+            raise ValueError(
+                'Missing explicit held-out tardiness_penalty in %s. '
+                'Do not substitute summary["tardiness"], because that '
+                'field may be raw tardiness time. Re-run held-out '
+                'evaluation with the corrected evaluator.'
+                % run_dir)
+        return None
+
+    required = ('mean', 'std', 'count')
+    if (
+            not isinstance(payload, dict)
+            or any(key not in payload for key in required)):
+        raise ValueError(
+            'Invalid evaluation-summary payload for %s in %s; '
+            'required keys are mean, std and count.'
+            % (metric, run_dir))
+    try:
+        mean_value = float(payload['mean'])
+        std_value = float(payload['std'])
+        count_value = int(payload['count'])
+    except (TypeError, ValueError):
+        raise ValueError(
+            'Non-numeric evaluation-summary payload for %s in %s'
+            % (metric, run_dir))
+    if (
+            not np.isfinite(mean_value)
+            or not np.isfinite(std_value)
+            or std_value < 0.0
+            or count_value <= 0):
+        raise ValueError(
+            'Invalid held-out statistics for %s in %s'
+            % (metric, run_dir))
+    return payload
 
 
 def _degradation_rate(
@@ -878,11 +934,8 @@ def collect_main_seed_metrics(
                         case_id,
                         seed)
                 else:
-                    payload = summary.get(metric)
-                    if payload is None and metric == (
-                            'team_return'):
-                        payload = summary.get(
-                            'reward')
+                    payload = _summary_metric_payload(
+                        summary, metric, run_dir)
                     value = (
                         float(payload['mean'])
                         * scale
@@ -1108,12 +1161,8 @@ def collect_sensitivity(
                 if metric == (
                         'degradation_rate'):
                     continue
-                payload = summary.get(metric)
-                if (
-                        payload is None
-                        and metric == 'team_return'):
-                    payload = summary.get(
-                        'reward')
+                payload = _summary_metric_payload(
+                    summary, metric, run_dir)
                 row[metric] = (
                     float(payload['mean'])
                     * scale
@@ -1133,7 +1182,7 @@ def summarize_sensitivity(frame):
                 'latency',
                 'd1',
                 'deadline_miss_ratio',
-                'tardiness',
+                'tardiness_penalty',
                 'team_return']:
             stats = _stats(
                 group[metric].to_numpy())
@@ -1581,6 +1630,21 @@ def main():
             'Welch independent-sample t-test, '
             'Holm correction within each metric, '
             'Hedges g effect size'),
+        'tardiness_figure_semantics': (
+            'All tardiness convergence panels use the reward-side '
+            'soft-deadline penalty stored in tardiness.pkl. '
+            'Held-out tables use only the explicit evaluation-summary '
+            'field tardiness_penalty. The ambiguous legacy field '
+            'tardiness is never substituted or merged.'),
+        'tardiness_training_artifact_provenance': (
+            'Protocol-v40 training curves were reconstructed from the '
+            'original run.log TardyPen entries and are documented under '
+            'learning_curves/reproducibility.'),
+        'tardiness_held_out_requirement': (
+            'Every evaluation_summary.json used for tables must contain '
+            'an explicit tardiness_penalty payload with mean, std and count. '
+            'Raw tardiness time may be stored under a separate clearly '
+            'unit-labelled field but is not used as penalty cost.'),
         'generated_figures': [
             GROUPS[key]['filename']
             for key in GROUPS

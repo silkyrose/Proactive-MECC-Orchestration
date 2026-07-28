@@ -10,14 +10,30 @@ import sys
 import time
 from pathlib import Path
 
+
+# ============================================================
+# TensorFlow GPU configuration
+# These variables must be set before importing TensorFlow.
+# ============================================================
+
+# Use the first visible NVIDIA GPU.
+os.environ.setdefault('CUDA_VISIBLE_DEVICES', '0')
+
+# Allocate GPU memory gradually instead of reserving all VRAM at startup.
+os.environ.setdefault('TF_FORCE_GPU_ALLOW_GROWTH', 'true')
+
+# Keep TensorFlow informational output while suppressing excessive debug logs.
+os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '1')
+
+
 import matplotlib
 matplotlib.use('Agg')
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import tensorflow.compat.v1 as tf
 import tf_slim as layers
-
 import maddpg.common.tf_util as U
 import maddpg.trainer.maddpg as maddpg_runtime
 from maddpg.trainer.maddpg import MADDPGAgentTrainer
@@ -35,6 +51,56 @@ except ImportError:
 
 
 tf.disable_v2_behavior()
+def make_gpu_session(num_cpu=4, gpu_id=0):
+    """Create a TensorFlow 1.x session with explicit GPU support.
+
+    GPU-compatible TensorFlow operations, including dense-layer matrix
+    multiplication, softmax, loss calculation, backpropagation and Adam
+    updates, are placed on the selected GPU automatically.
+
+    Python environment interaction, NumPy operations and replay-buffer
+    management remain on the CPU.
+    """
+    num_cpu = max(int(num_cpu), 1)
+    gpu_id = int(gpu_id)
+
+    config = tf.ConfigProto(
+        allow_soft_placement=True,
+        log_device_placement=False,
+        inter_op_parallelism_threads=num_cpu,
+        intra_op_parallelism_threads=num_cpu,
+    )
+
+    # Use only the selected visible GPU.
+    config.gpu_options.visible_device_list = str(gpu_id)
+
+    # Avoid TensorFlow reserving all GPU memory at process startup.
+    config.gpu_options.allow_growth = True
+
+    # TensorFlow's BFC allocator is appropriate for repeated RL updates.
+    config.gpu_options.allocator_type = 'BFC'
+
+    return tf.Session(config=config)
+
+
+def print_runtime_devices():
+    """Print TensorFlow CUDA visibility without creating a separate session."""
+    built_with_cuda = bool(tf.test.is_built_with_cuda())
+    visible_gpus = tf.config.list_physical_devices('GPU')
+
+    print('TensorFlow version: %s' % tf.__version__)
+    print('TensorFlow built with CUDA: %s' % built_with_cuda)
+    print('Visible physical GPUs: %s' % visible_gpus)
+
+    if not built_with_cuda:
+        raise RuntimeError(
+            'This TensorFlow installation was not built with CUDA support.'
+        )
+
+    if not visible_gpus:
+        raise RuntimeError(
+            'No CUDA GPU is visible to TensorFlow.'
+        )
 
 TRAINING_PROTOCOL = 'reviewer-complete-eft-v40'
 REVIEWER_EXTENSION = 'reviewer-interventions-v40'
@@ -1275,11 +1341,13 @@ def evaluate_policy(env, scenario, trainers, arglist, forecast_values,
 
         latencies = []
         d1_values = []
-        tardiness_values = []
         rewards = []
         legacy_rewards = []
+
         misses = 0
         deadlines = 0
+        tardiness_sum_ms = 0.0
+
         provisioning_updates = 0
         provisioning_opportunities = 0
         capacity_changes = []
@@ -1314,12 +1382,33 @@ def evaluate_policy(env, scenario, trainers, arglist, forecast_values,
             latencies.append(avg_task_latency)
             total_u = max(sum(info['raw_u'] for info in current_info), 1.0)
             d1_values.append(max_active_latency / total_u)
-            tardiness_values.append(max(
-                info.get('tardiness', 0.0) for info in current_info))
-            misses += sum(info.get('deadline_misses', 0)
-                          for info in current_info)
-            deadlines += sum(info.get('deadline_total', 0)
-                             for info in current_info)
+            step_misses = int(sum(
+                int(info.get('deadline_misses', 0))
+                for info in current_info
+            ))
+
+            step_deadlines = int(sum(
+                int(info.get('deadline_total', 0))
+                for info in current_info
+            ))
+
+            step_tardiness_sum_ms = float(sum(
+                float(info.get('tardiness_sum_ms', 0.0))
+                for info in current_info
+            ))
+
+            # Internal consistency check: a missed deadline must produce
+            # strictly positive raw tardiness.
+            if step_misses > 0 and step_tardiness_sum_ms <= 1e-12:
+                raise RuntimeError(
+                    'Deadline metric inconsistency: '
+                    'deadline_misses=%d but tardiness_sum_ms=%g'
+                    % (step_misses, step_tardiness_sum_ms)
+                )
+
+            misses += step_misses
+            deadlines += step_deadlines
+            tardiness_sum_ms += step_tardiness_sum_ms
             rewards.append(float(np.mean(reward_n)))
             # Keep a second legacy-scale value for direct comparison with the
             # original training curves that summed rewards across six agents.
@@ -1334,9 +1423,15 @@ def evaluate_policy(env, scenario, trainers, arglist, forecast_values,
 
         episode_metrics['latency'].append(float(np.mean(latencies)))
         episode_metrics['d1'].append(float(np.mean(d1_values)))
-        episode_metrics['tardiness'].append(float(np.mean(tardiness_values)))
+        # Mean raw tardiness over all evaluated workflows, including
+        # zero tardiness for workflows that meet their deadlines.
+        episode_metrics['tardiness'].append(
+            float(tardiness_sum_ms / max(deadlines, 1))
+        )
+
         episode_metrics['deadline_miss_ratio'].append(
-            float(misses / max(deadlines, 1)))
+            float(misses / max(deadlines, 1))
+        )
         team_return = float(np.sum(rewards))
         legacy_return = float(np.sum(legacy_rewards))
         episode_metrics['team_return'].append(team_return)
@@ -1355,6 +1450,13 @@ def evaluate_policy(env, scenario, trainers, arglist, forecast_values,
             'std': float(np.std(values)),
             'count': int(len(values)),
         }
+    if (
+            summary.get('deadline_miss_ratio', {}).get('mean', 0.0) > 0.0
+            and summary.get('tardiness', {}).get('mean', 0.0) <= 0.0):
+        raise RuntimeError(
+            'Evaluation summary is inconsistent: deadline-miss ratio is '
+            'positive but mean tardiness is zero.'
+        )
     with open(os.path.join(arglist.plots_dir, 'evaluation_summary.json'),
               'w', encoding='utf-8') as stream:
         json.dump(summary, stream, indent=2)
@@ -1407,7 +1509,12 @@ def _print_runtime_fingerprint(env, scenario, world, arglist):
 
 
 def _assert_optimizer_math_runtime(arglist):
-    """Stop immediately if an old maddpg.py is imported."""
+    """Verify the loaded MADDPG optimizer implementation and TTUR formula.
+
+    The TTUR endpoint is checked with an independent full-progress probe,
+    so short smoke-test runs do not falsely fail merely because their
+    training horizon does not exceed replay warm-up.
+    """
     algo = str(getattr(arglist, 'algo', '')).upper()
     if algo not in ['MADDPG', 'PRED_MADDPG', 'SADDPG']:
         return
@@ -1422,56 +1529,122 @@ def _assert_optimizer_math_runtime(arglist):
     }
 
     failures = []
+
+    # 1. Verify that the intended maddpg.py implementation is loaded.
     for name, wanted in expected.items():
         actual = getattr(maddpg_runtime, name, None)
+
         if isinstance(wanted, float):
             if actual is None or not np.isclose(
-                    float(actual), wanted,
-                    rtol=0.0, atol=1e-12):
+                    float(actual),
+                    wanted,
+                    rtol=0.0,
+                    atol=1e-12):
                 failures.append(
                     '%s=%r expected=%r'
-                    % (name, actual, wanted))
+                    % (name, actual, wanted)
+                )
         elif actual != wanted:
             failures.append(
                 '%s=%r expected=%r'
-                % (name, actual, wanted))
+                % (name, actual, wanted)
+            )
 
-    total_steps = max(
-        int(arglist.num_episodes)
-        * int(arglist.max_episode_len), 1)
-    final_actor_lr, final_critic_lr = _ddpg_learning_rates(
-        arglist, total_steps, total_steps)
+    # 2. Verify the mathematical endpoint of the TTUR schedule.
+    #
+    # Use an artificial one-step post-warm-up interval. This guarantees
+    # progress == 1 independently of the selected smoke-test/training length.
+    warmup_steps = max(
+        int(getattr(arglist, 'warmup_steps', 0)),
+        0,
+    )
+    probe_total_steps = warmup_steps + 1
 
-    expected_actor = float(arglist.actor_lr) * 0.0625
-    expected_critic = float(arglist.critic_lr) * 0.25
+    probe_actor_lr, probe_critic_lr = _ddpg_learning_rates(
+        arglist,
+        probe_total_steps,
+        probe_total_steps,
+    )
+
+    expected_actor_lr = float(arglist.actor_lr) * 0.0625
+    expected_critic_lr = float(arglist.critic_lr) * 0.25
 
     if not np.isclose(
-            final_actor_lr, expected_actor,
-            rtol=1e-10, atol=1e-15):
+            probe_actor_lr,
+            expected_actor_lr,
+            rtol=1e-10,
+            atol=1e-15):
         failures.append(
-            'final ActorLR=%g expected=%g'
-            % (final_actor_lr, expected_actor))
+            'TTUR endpoint ActorLR=%g expected=%g'
+            % (probe_actor_lr, expected_actor_lr)
+        )
+
     if not np.isclose(
-            final_critic_lr, expected_critic,
-            rtol=1e-10, atol=1e-15):
+            probe_critic_lr,
+            expected_critic_lr,
+            rtol=1e-10,
+            atol=1e-15):
         failures.append(
-            'final CriticLR=%g expected=%g'
-            % (final_critic_lr, expected_critic))
+            'TTUR endpoint CriticLR=%g expected=%g'
+            % (probe_critic_lr, expected_critic_lr)
+        )
 
     if failures:
         raise RuntimeError(
             'Optimizer math runtime mismatch. Loaded maddpg.py=%s. %s'
             % (
                 _runtime_source_path(maddpg_runtime),
-                '; '.join(failures)))
+                '; '.join(failures),
+            )
+        )
+
+    # 3. Report the endpoint that the current run will actually reach.
+    actual_total_steps = max(
+        int(arglist.num_episodes)
+        * int(arglist.max_episode_len),
+        1,
+    )
+
+    actual_actor_lr, actual_critic_lr = _ddpg_learning_rates(
+        arglist,
+        actual_total_steps,
+        actual_total_steps,
+    )
 
     print(
         'OPTIMIZER MATH LOCK: TTUR C/A=2/4; '
         'factorized five-head KL beta=0.05 with head-mean; '
-        'Twin-Q loss=mean; Huber=1.0')
+        'Twin-Q loss=mean; Huber=1.0'
+    )
     print(
-        'TTUR final ActorLR/CriticLR: %.2e/%.2e'
-        % (final_actor_lr, final_critic_lr))
+        'TTUR mathematical endpoint ActorLR/CriticLR: '
+        '%.2e/%.2e'
+        % (probe_actor_lr, probe_critic_lr)
+    )
+    print(
+        'Current-run endpoint ActorLR/CriticLR: %.2e/%.2e '
+        '(total_steps=%d, warmup_steps=%d)'
+        % (
+            actual_actor_lr,
+            actual_critic_lr,
+            actual_total_steps,
+            warmup_steps,
+        )
+    )
+
+    if bool(getattr(arglist, 'evaluation_only', False)):
+        print(
+            'EVALUATION-ONLY MODE: optimizer updates are intentionally '
+            'disabled; the restored checkpoint will be evaluated on '
+            'held-out periods.'
+        )
+    elif actual_total_steps <= warmup_steps:
+        print(
+            'WARNING: current training horizon does not exceed replay '
+            'warm-up; this training run will perform no DDPG optimizer '
+            'updates. Increase --num-episodes or reduce --warmup-steps '
+            'when optimizer updates are required.'
+        )
 
 
 
@@ -1558,11 +1731,36 @@ def train(arglist, forecast_lambda, mc_provisioning):
 
     if int(arglist.num_cpu) < 1:
         raise ValueError('--num-cpu must be at least 1')
-    with U.make_session(int(arglist.num_cpu)):
+
+    print_runtime_devices()
+
+    with make_gpu_session(
+            num_cpu=int(arglist.num_cpu),
+            gpu_id=0) as session:
+
+        gpu_devices = [
+            device.name
+            for device in session.list_devices()
+            if device.device_type == 'GPU'
+        ]
+
+        print('Active GPU devices: %s' % gpu_devices)
+
+        if not gpu_devices:
+            raise RuntimeError(
+                'TensorFlow session was created without an active GPU.'
+            )
+
         env = MultiAgentEnv(
-            world, _reset_callback_with_interventions(
-                scenario, arglist), scenario.reward,
-            scenario.observation, scenario.info)
+            world,
+            _reset_callback_with_interventions(
+                scenario,
+                arglist
+            ),
+            scenario.reward,
+            scenario.observation,
+            scenario.info
+        )
 
         periodic_eval_env = None
         periodic_eval_scenario = None
@@ -2089,7 +2287,9 @@ def train(arglist, forecast_lambda, mc_provisioning):
             episode_legacy_returns.append(legacy_return_total)
             episode_latencies.append(float(np.mean(step_latencies)))
             episode_d1.append(float(np.mean(step_d1)))
-            episode_tardiness.append(float(np.mean(step_tardiness)))
+            episode_tardiness.append(
+                float(np.mean(reward_tardiness_penalty_values))
+            )
             episode_times.append(time.time() - episode_start)
             episode_memories.append(
                 process.memory_info().rss / (1024.0 ** 2)
