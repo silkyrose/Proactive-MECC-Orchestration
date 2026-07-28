@@ -17,6 +17,10 @@ TEXT_SUFFIXES = {
     ".cfg", ".ini", ".cff", ".ps1", ".sh"
 }
 EXPECTED = {
+    "data/MAjobinput.csv": (
+        13_011,
+        "9397934A7FB40344814B1C19937C7A1096E9532D2AF54941B8CCBB6B9F977EFC",
+    ),
     "data/processed/MAjobinput.csv": (
         10_000,
         "B44CF865AF452C3C0F31F2DF94CEE5D2039B644AD4CA70880B9906E18F6D6667",

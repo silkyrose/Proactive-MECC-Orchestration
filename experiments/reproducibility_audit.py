@@ -104,7 +104,10 @@ def main():
 
     trace_path = _resolve_file(
         args.trace_input,
-        [Path('data/processed/MAjobinput.csv')],
+        [
+            Path('data/MAjobinput.csv'),
+            Path('data/processed/MAjobinput.csv'),
+        ],
         'aggregate workflow trace')
     forecast_path = _resolve_file(
         args.forecast_input,

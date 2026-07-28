@@ -17,7 +17,10 @@ def _resolve_input(value):
         return requested.resolve()
 
     here = Path(__file__).resolve()
-    candidates = [Path('data/processed/MAjobinput.csv')]
+    candidates = [
+        Path('data/MAjobinput.csv'),
+        Path('data/processed/MAjobinput.csv'),
+    ]
     for parent in [Path.cwd()] + list(here.parents):
         for candidate in candidates:
             path = parent / candidate
@@ -33,7 +36,7 @@ def main():
             'Generate an auditable workflow-record manifest matching the '
             'runtime transformations in simple_reference.py.'))
     parser.add_argument(
-        '--input', default='data/processed/MAjobinput.csv')
+        '--input', default='data/MAjobinput.csv')
     parser.add_argument(
         '--output-dir', default='data/processed/reproducibility')
     args = parser.parse_args()

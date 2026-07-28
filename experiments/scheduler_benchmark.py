@@ -30,14 +30,16 @@ def _resolve_trace_path(explicit=None):
     here = Path(__file__).resolve()
     candidates = []
     for parent in here.parents:
-        candidates.append(
-            parent / 'data' / 'processed' / 'MAjobinput.csv')
+        candidates.extend([
+            parent / 'data' / 'MAjobinput.csv',
+            parent / 'data' / 'processed' / 'MAjobinput.csv',
+        ])
     for path in candidates:
         if path.is_file():
             return path
     raise FileNotFoundError(
-        'Could not locate data/processed/MAjobinput.csv. '
-        'Pass --trace-input explicitly.')
+        'Could not locate data/MAjobinput.csv or '
+        'data/processed/MAjobinput.csv. Pass --trace-input explicitly.')
 
 
 def _read_trace(path):

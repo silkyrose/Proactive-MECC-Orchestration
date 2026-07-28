@@ -18,16 +18,23 @@ The end-to-end experiment is a theory-inspired lightweight simulator, not a disc
 
 The original four configurations are retained: MAPPO+SUP in pure mode, Pred-MADDPG+SUP with the forecast feature visible under pure-mode fixed capacity and no MC, MADDPG+SUP in full mode, and MAPPO+SUP in full mode. These are controlled internal variants; they are not labeled SOTA or upper bounds and are not claimed to reproduce complete published edge-orchestration systems.
 
-## Authoritative inputs
+## Two reproduction methods
 
-The exact end-to-end MARL inputs are committed under data/processed:
+### Method 1: direct aggregate MARL reproduction (recommended)
 
-- MAjobinput.csv: 10,000 aggregate workflow records, SHA-256 B44CF865AF452C3C0F31F2DF94CEE5D2039B644AD4CA70880B9906E18F6D6667;
-- lambda.csv: released demand series for ridge forecasting, SHA-256 614FACD3E2066DB59F84996A86FE8B7FD783B9BB60D16A30D76FE19767691A66;
-- seeds.txt: 11, 23, 37, 41, 53, 67, 79, 83, 97, 109.
+The author-supplied aggregate file `alibaba_clusterdata_v2018/MAjobinput.csv` is committed verbatim as [`data/MAjobinput.csv`](data/MAjobinput.csv). It is the direct reproduction input for the aggregate MARL experiments; no raw-trace preprocessing is required for this route.
 
-The first 8,000 aggregate rows are training-only and rows 8,000–9,999 are evaluation-only. The raw-to-DAG preprocessor regenerates the separate scheduling metadata; it deliberately does not overwrite the authoritative legacy aggregate export. See data/README.md.
+- complete direct-input file: 13,011 headerless rows, SHA-256 `9397934A7FB40344814B1C19937C7A1096E9532D2AF54941B8CCBB6B9F977EFC`;
+- runtime rule: read rows 1-10,000 in the committed file order;
+- frozen runtime slice: [`data/processed/MAjobinput.csv`](data/processed/MAjobinput.csv), exactly identical to the first 10,000 rows, SHA-256 `B44CF865AF452C3C0F31F2DF94CEE5D2039B644AD4CA70880B9906E18F6D6667`;
+- demand series: [`data/processed/lambda.csv`](data/processed/lambda.csv), SHA-256 `614FACD3E2066DB59F84996A86FE8B7FD783B9BB60D16A30D76FE19767691A66`;
+- fixed seeds: 11, 23, 37, 41, 53, 67, 79, 83, 97, and 109.
 
+The first 8,000 consumed rows are training-only and rows 8,001-10,000 are evaluation-only. The loader enforces the 10,000-row slice, so using the complete committed source file and using the frozen slice produce the same aggregate MARL instances.
+
+### Method 2: regenerate separate DAG scheduling inputs
+
+For the task-level scheduling study, download Alibaba Cluster Trace v2018 `batch_task.csv` from the official program and run `scripts/preprocess_alibaba_2018.py`. This route regenerates decoded DAG metadata and does not replace the direct aggregate MARL input. See [`data/README.md`](data/README.md) for both workflows.
 ## Environment
 
 The formal protocol-v4 experiments use 64-bit Windows, a 13th Gen Intel Core i9-13900H host, and one NVIDIA GeForce RTX 4090 Laptop GPU. The software stack is Anaconda environment mm, Python 3.8.20, TensorFlow 2.10.0 in v1 compatibility mode, NumPy 1.22.4, pandas 2.0.3, and SciPy 1.7.3. On Windows, the protocol runner adds the environment's Library/bin directory to the child-process DLL path and enables per-process GPU memory growth. All compared methods use the same device configuration.

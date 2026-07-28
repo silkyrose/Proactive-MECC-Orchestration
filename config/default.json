@@ -1,6 +1,7 @@
 {
   "data": {
-    "aggregate_workflows": "data/processed/MAjobinput.csv",
+    "aggregate_workflows": "data/MAjobinput.csv",
+    "aggregate_source_rows": 13011,
     "aggregate_rows": 10000,
     "train_rows": [0, 7999],
     "evaluation_rows": [8000, 9999],
