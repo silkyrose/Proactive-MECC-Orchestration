@@ -18,15 +18,16 @@ def _resolve_trace_path():
     candidates = []
     for parent in here.parents:
         candidates.extend([
-            parent / 'data' / 'MAjobinput_used.csv',
             parent / 'data' / 'MAjobinput.csv',
+            parent / 'data' / 'processed' / 'MAjobinput.csv',
         ])
     for candidate in candidates:
         if candidate.is_file():
             return candidate
     raise FileNotFoundError(
         'Required aggregate workflow input was not found. Expected '
-        'data/MAjobinput_used.csv or data/MAjobinput.csv in a project parent.'
+        'data/MAjobinput.csv or data/processed/MAjobinput.csv '
+        'in a project parent.'
     )
 
 
