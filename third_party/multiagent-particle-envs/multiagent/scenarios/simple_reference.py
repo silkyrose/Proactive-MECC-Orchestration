@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import numpy as np
 import pandas as pd
 from multiagent.newcore import Agent, Job, World
@@ -14,6 +15,17 @@ DEFAULT_CLOUD_CAPACITY = 6000.0
 
 
 def _resolve_trace_path():
+    explicit = os.environ.get(
+        'MECC_TRACE_INPUT', '').strip()
+    if explicit:
+        resolved = Path(
+            explicit).expanduser().resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(
+                'Explicit MECC_TRACE_INPUT was not found: %s'
+                % resolved)
+        return resolved
+
     here = Path(__file__).resolve()
     candidates = []
     for parent in here.parents:
@@ -26,8 +38,7 @@ def _resolve_trace_path():
             return candidate
     raise FileNotFoundError(
         'Required aggregate workflow input was not found. Expected '
-        'data/MAjobinput.csv or data/processed/MAjobinput.csv '
-        'in a project parent.'
+        'data/MAjobinput.csv or data/processed/MAjobinput.csv in a project parent.'
     )
 
 
@@ -57,6 +68,8 @@ class Scenario(BaseScenario):
         world.provisioning_change_weight = 0.0
         world.no_forecast = True
         world.no_mc = True
+        world.forecast_feature_min = 0.0
+        world.forecast_feature_max = 1.0
         world.random_seed = 0
 
         # Strict-concurrent collision-awareness state.
@@ -66,7 +79,13 @@ class Scenario(BaseScenario):
         world.fallback_slot_index = 0
 
         world.workflow_phase = 'train'
+        # One workflow batch is consumed by every environment decision slot.
+        # The legacy episode-named cursor remains a synchronized compatibility
+        # alias for the seeded fallback implementation.
+        world.workflow_batch_index = 0
         world.workflow_episode_index = 0
+        world.current_workflow_batch_index = -1
+        world.current_workflow_record_indices = []
         world.workflow_train_start = 0
         world.workflow_train_end = 8000
         world.workflow_eval_start = 8000
@@ -75,6 +94,9 @@ class Scenario(BaseScenario):
 
         columns = ['jobname', 'startindex', 'endindex', 'instnum']
         trace_path = _resolve_trace_path()
+        self.trace_path = trace_path
+        world.trace_input = str(
+            trace_path)
         self.df_cache = pd.read_csv(
             trace_path, header=None, names=columns).iloc[:10000].copy()
         if len(self.df_cache) != 10000:
@@ -110,14 +132,38 @@ class Scenario(BaseScenario):
     def reset_world(self, world):
         world.jobindex = 0
         world.instnum = 0
-        world.jobs = []
 
-        # The seeded feasibility tie-break must vary by decision slot, not only
-        # by episode.  Reset the slot token at each episode boundary.
-        world.fallback_slot_index = 0
+        # Reset only episode-boundary causal state. The workflow cursor remains
+        # continuous, and the first step after reset consumes one new batch.
+        world.fallback_slot_index = int(getattr(
+            world, 'workflow_batch_index', 0))
 
         # Episode-level counter retained for deterministic trace/tie-break context.
         world.step_count = getattr(world, 'step_count', 0) + 1
+
+        for agent in world.agents:
+            agent.requested_load_ratio = 0.0
+            agent.requested_rho_ema = 0.0
+            agent.requested_rho_ema_initialized = False
+            agent.state.c = np.zeros(world.dim_c)
+
+        self._load_next_workflow_batch(
+            world, reset_execution_state=True)
+
+    def advance_workflow_batch(self, world):
+        """Load the workflows offered in the next decision slot.
+
+        The training driver calls this only after the preceding slot's
+        execution metrics, reward, and info have been finalized. Offered
+        workflows change, while the most recent measured latency/load and
+        causal contention state remain available to the next observation.
+        """
+        self._load_next_workflow_batch(
+            world, reset_execution_state=False)
+
+    def _load_next_workflow_batch(
+            self, world, reset_execution_state=False):
+        world.jobs = []
 
         phase = getattr(world, 'workflow_phase', 'train')
         if phase == 'eval':
@@ -128,32 +174,67 @@ class Scenario(BaseScenario):
             range_end = int(getattr(world, 'workflow_train_end', 8000))
 
         range_end = min(range_end, len(self.df_cache))
-        records_per_episode = len(world.agents) * WORKFLOWS_PER_AGENT
+        # Freeze the actor collection once.  The paper protocol is defined for
+        # exactly six actors and five workflows per actor; deriving the batch
+        # width from a later/different view of world.agents can make the start
+        # range inconsistent with the agents that are actually populated.
+        agents = list(world.agents)
+        if len(agents) != AGENT_COUNT:
+            raise RuntimeError(
+                'Workflow batching requires exactly %d agents; got %d.'
+                % (AGENT_COUNT, len(agents)))
+        records_per_slot = AGENT_COUNT * WORKFLOWS_PER_AGENT
         available = range_end - range_start
+        if available < records_per_slot:
+            raise ValueError(
+                'Workflow split contains %d records but one decision slot '
+                'requires %d.' % (available, records_per_slot))
 
-        episode_index = int(getattr(world, 'workflow_episode_index', 0))
-        offset_span = max(available - records_per_episode + 1, 1)
-        episode_stride = records_per_episode + 1
-        basic_index = range_start + (episode_index * episode_stride) % offset_span
-        world.workflow_episode_index = episode_index + 1
+        batch_index = int(getattr(
+            world, 'workflow_batch_index',
+            getattr(world, 'workflow_episode_index', 0)))
+        offset_span = max(available - records_per_slot + 1, 1)
+        batch_stride = records_per_slot + 1
+        basic_index = (
+            range_start
+            + (batch_index * batch_stride) % offset_span)
+        world.current_workflow_batch_index = batch_index
+        world.workflow_batch_index = batch_index + 1
+        world.workflow_episode_index = world.workflow_batch_index
+        world.fallback_slot_index = batch_index
+        record_indices = []
         run_seed = int(getattr(world, 'random_seed', 0))
 
-        for agent in world.agents:
+        for agent_index, agent in enumerate(agents):
             agent.jobs = []
             agent.a_jobs = []
             agent.a_lambda = 0.0
-            agent.requested_load_ratio = 0.0
-            agent.requested_rho_ema = 0.0
-            agent.requested_rho_ema_initialized = False
 
             for j in range(WORKFLOWS_PER_AGENT):
-                row_index = basic_index + j
+                # Each of the six agents owns a disjoint five-row slice of
+                # the decision slot's 30-row workflow batch.  Omitting the
+                # agent offset silently repeated the same five CSV records
+                # for every agent.
+                row_index = (
+                    basic_index
+                    + agent_index * WORKFLOWS_PER_AGENT
+                    + j)
+                if not range_start <= row_index < range_end:
+                    raise RuntimeError(
+                        'Workflow row alignment escaped the active split: '
+                        'agent_position=%d row=%d split=[%d,%d).' % (
+                            agent_index, row_index,
+                            range_start, range_end))
+                record_indices.append(int(row_index))
                 row = self.df_cache.iloc[row_index]
                 job = Job()
                 job.name = 'agent %d task %d' % (agent.id, j)
                 job.raw_instnum = float(row['instnum'])
                 job.instnum = float(max(
                     1.0, np.rint(min(job.raw_instnum, self.instance_cap) * self.instance_scale)))
+                # The driver applies the current period's common realized-
+                # demand multiplier to this trace-derived relative size.
+                job.base_instnum = float(job.instnum)
                 job.trace_record_index = int(row_index)
                 job.trace_startindex = int(row['startindex'])
                 job.trace_endindex = int(row['endindex'])
@@ -163,15 +244,24 @@ class Scenario(BaseScenario):
                 agent.jobs.append(job)
                 world.jobs.append(job)
 
-            basic_index += WORKFLOWS_PER_AGENT
-            agent.state.c = np.zeros(world.dim_c)
             agent.cpu = 96.0 * agent.machinenum
             agent.memory = 100.0 * agent.machinenum
             agent.spectrum = 10.0 * agent.machinenum
             agent.forecast_load = float(getattr(agent, 'forecast_load', 0.0))
             agent.mc_suggested_u = float(getattr(agent, 'mc_suggested_u', 0.0))
             agent.forecast_capacity = float(getattr(agent, 'forecast_capacity', DEFAULT_EDGE_CAPACITY))
-            self.update_agent_performance(agent, world)
+            if reset_execution_state:
+                self.update_agent_performance(agent, world)
+
+        world.current_workflow_record_indices = record_indices
+        if len(record_indices) != records_per_slot:
+            raise RuntimeError(
+                'Workflow batch construction produced %d records; expected %d.'
+                % (len(record_indices), records_per_slot))
+        if len(set(record_indices)) != records_per_slot:
+            raise RuntimeError(
+                'Workflow batch contains duplicate CSV rows: %r.'
+                % record_indices)
 
     @staticmethod
     def _rebuild_executed_loads(world):
@@ -402,7 +492,6 @@ class Scenario(BaseScenario):
                 'tardiness_penalty': float(local_tardiness_penalty),
                 'risk_penalty': float(risk_penalty),
                 'local_requested_risk': float(local_requested_risk),
-                'risk_weight': float(risk_weight),
                 'provisioning_cost': float(provisioning_cost),
                 'raw_team_reward': float(reward_value),
             }
@@ -460,9 +549,19 @@ class Scenario(BaseScenario):
         forecast_feature = 0.0
         provisioning_delta_feature = 0.0
         if not getattr(world, 'no_forecast', False):
+            forecast_min = float(getattr(
+                world, 'forecast_feature_min', 0.0))
+            forecast_max = float(getattr(
+                world, 'forecast_feature_max', 1.0))
             forecast_feature = float(np.clip(
-                float(getattr(agent, 'forecast_load', 0.0)) / 1000.0,
-                0.0, 2.0))
+                (
+                    float(getattr(agent, 'forecast_load', 0.0))
+                    - forecast_min
+                )
+                / max(
+                    forecast_max - forecast_min,
+                    1e-12),
+                0.0, 1.0))
 
         if not agent.is_cloud and not getattr(world, 'no_mc', False):
             provisioning_delta_feature = float(np.clip(
