@@ -27,7 +27,7 @@ except ImportError:
     scipy_stats = None
 
 
-PLOT_VERSION = 'reviewer-complete-figures-v46.0'
+PLOT_VERSION = 'reviewer-complete-figures-v46.1'
 EXPECTED_PROTOCOL = 'reviewer-complete-eft-v45'
 CAPACITY_STRESS_DESIGN_VERSION = 'capacity-stress-v7'
 CORE_SEEDS = [11, 23, 37, 41, 53]
@@ -268,13 +268,8 @@ RESOURCE_METRICS = [
         'Resident memory (MB)',
         ['memory.pkl']),
     (
-        'comm',
-        'Communication overhead',
-        'Communication (KB/episode)',
-        ['comm.pkl']),
-    (
         'time',
-        'Training efficiency',
+        'Wall-clock training time',
         'Time (s/episode)',
         ['time.pkl']),
 ]
@@ -3535,12 +3530,7 @@ def _validate_sensitivity_summary(
         summary_frame, kind):
     settings = (
         SENSITIVITY_SETTINGS[kind])
-    plotted_metrics = [
-        'latency',
-        'd1',
-        'deadline_miss_ratio',
-        'team_return',
-    ]
+    plotted_metrics = list(SENSITIVITY_METRICS)
     expected_pairs = {
         (metric, float(setting))
         for metric in plotted_metrics
@@ -3631,36 +3621,61 @@ def render_sensitivity(
         summary_frame, kind)
     if kind == 'deadline':
         title_prefix = (
-            'Deadline-factor sensitivity')
+            'Held-out deadline-factor sensitivity')
         filename = (
             'Fig18_Deadline_Factor_Sensitivity')
         x_label = (
-            r'Deadline factor $k$ in $D_j=kB_j$')
+            r'Evaluation deadline factor $k$ in $D_j=kB_j$')
+        metrics = [
+            (
+                'deadline_miss_ratio',
+                'Deadline satisfaction ratio',
+                'Satisfaction ratio (%)',
+                'complement'),
+            (
+                'tardiness_penalty',
+                'Held-out tardiness penalty',
+                'Penalty cost',
+                None),
+            (
+                'latency',
+                'Held-out latency',
+                'Latency (ms)',
+                None),
+            (
+                'team_return',
+                'Held-out team return',
+                'Team return',
+                None),
+        ]
     else:
         title_prefix = (
             'Monte-Carlo sample-size sensitivity')
         filename = (
             'Fig19_MC_Sample_Sensitivity')
         x_label = 'MC samples'
-
-    metrics = [
-        (
-            'latency',
-            'Held-out latency',
-            'Latency (ms)'),
-        (
-            'd1',
-            r'Held-out $D_1$',
-            r'$D_1$ ($\times 10^{-6}$)'),
-        (
-            'deadline_miss_ratio',
-            'Deadline miss ratio',
-            'Miss ratio (%)'),
-        (
-            'team_return',
-            'Held-out team return',
-            'Team return'),
-    ]
+        metrics = [
+            (
+                'latency',
+                'Held-out latency',
+                'Latency (ms)',
+                None),
+            (
+                'd1',
+                r'Held-out $D_1$',
+                r'$D_1$ ($\times 10^{-6}$)',
+                None),
+            (
+                'deadline_miss_ratio',
+                'Deadline miss ratio',
+                'Miss ratio (%)',
+                None),
+            (
+                'team_return',
+                'Held-out team return',
+                'Team return',
+                None),
+        ]
 
     figure_color = (
         '#4DBBD5'
@@ -3677,7 +3692,8 @@ def render_sensitivity(
     for panel_index, (
             ax, (
             metric, title,
-            ylabel)) in enumerate(zip(
+            ylabel,
+            transform)) in enumerate(zip(
                 axes.flatten(), metrics)):
         rows = summary_frame[
             summary_frame['metric']
@@ -3691,6 +3707,11 @@ def render_sensitivity(
             dtype=float)
         high = rows['ci95_high'].to_numpy(
             dtype=float)
+        if transform == 'complement':
+            y = 100.0 - y
+            transformed_low = 100.0 - high
+            high = 100.0 - low
+            low = transformed_low
         ax.plot(
             x, y,
             color=figure_color,
@@ -3730,8 +3751,9 @@ def render_sensitivity(
             ax,
             np.concatenate([low, high]),
             floor_zero=(
-                metric
-                == 'deadline_miss_ratio'))
+                metric in {
+                    'deadline_miss_ratio',
+                    'tardiness_penalty'}))
         ax.margins(x=0.05)
 
     fig.suptitle(
@@ -3745,7 +3767,13 @@ def render_sensitivity(
         y=0.065)
     fig.text(
         0.5, 0.018,
-        'Points are five-seed means; bands are 95% t confidence intervals.',
+        (
+            'Frozen policies are evaluated on the same held-out inputs; '
+            'points are five-seed means and bands are 95% t confidence intervals.'
+            if kind == 'deadline'
+            else 'Evaluation-only sweep with frozen policies; points are five-seed '
+                 'means and bands are 95% t confidence intervals.'
+        ),
         ha='center',
         fontsize=FIGURE_NOTE_FONTSIZE)
     fig.tight_layout(
@@ -4088,8 +4116,6 @@ def render_scheduler(
         ax.set_title(
             spec['title'],
             fontweight='bold')
-        ax.set_xlabel(
-            'Number of processed reconstructed DAG instances')
         ax.set_ylabel(spec['ylabel'])
         ax.xaxis.set_major_locator(
             ticker.MaxNLocator(
@@ -4123,8 +4149,8 @@ def render_scheduler(
         visible_axes[0]
         .get_legend_handles_labels())
     fig.suptitle(
-        'SUP, HEFT and EDF convergence comparison',
-        fontsize=20,
+        'SUP, HEFT and EDF running-average comparison',
+        fontsize=18,
         fontweight='bold',
         y=0.995)
     fig.legend(
@@ -4136,16 +4162,21 @@ def render_scheduler(
         frameon=True,
         fancybox=False,
         edgecolor='0.65',
-        fontsize=LEGEND_FONTSIZE,
+        fontsize=14,
         columnspacing=1.8,
         handlelength=2.8)
     fig.text(
-        0.5, 0.885,
-        'Curves are cumulative running estimates; bands are 95% t confidence intervals across seeds.',
+        0.5, 0.865,
+        'Curves are cumulative running estimates over held-out batches; '
+        'bands are 95% t confidence intervals across five seeds.',
         ha='center',
-        fontsize=FIGURE_NOTE_FONTSIZE)
+        fontsize=12)
+    fig.supxlabel(
+        'Number of processed workflow batches (10 workflows per batch)',
+        fontsize=14,
+        y=0.015)
     fig.tight_layout(
-        rect=[0.02, 0.02, 0.98, 0.84])
+        rect=[0.02, 0.08, 0.98, 0.81])
     base = (
         output_dir
         / 'Fig20_SUP_HEFT_EDF_Convergence')
@@ -4171,8 +4202,9 @@ def render_system_resources(
         allow_incomplete):
     set_academic_style()
     fig, axes = plt.subplots(
-        1, 3,
-        figsize=(17.2, 6.2))
+        1, len(RESOURCE_METRICS),
+        figsize=(12.6, 5.8))
+    axes = np.atleast_1d(axes)
     source_rows = []
 
     for metric_index, (
@@ -4255,8 +4287,8 @@ def render_system_resources(
         axes[0]
         .get_legend_handles_labels())
     fig.suptitle(
-        'System resource usage during training',
-        fontsize=20,
+        'Measured system resource usage during training',
+        fontsize=18,
         fontweight='bold',
         y=0.995)
     fig.legend(
@@ -4268,18 +4300,19 @@ def render_system_resources(
         frameon=True,
         fancybox=False,
         edgecolor='0.65',
-        fontsize=LEGEND_FONTSIZE,
+        fontsize=14,
         columnspacing=1.6,
         handlelength=2.7,
         borderpad=0.6)
     fig.text(
-        0.5, 0.785,
-        'Lines show five-seed means; shaded bands show 95% t confidence intervals.',
+        0.5, 0.765,
+        'Lines are five-window moving averages of five-seed means; '
+        'shaded bands show 95% t confidence intervals.',
         ha='center',
-        fontsize=FIGURE_NOTE_FONTSIZE)
+        fontsize=12)
     fig.tight_layout(
-        rect=[0.015, 0.03, 0.985, 0.70],
-        w_pad=1.4)
+        rect=[0.015, 0.04, 0.985, 0.69],
+        w_pad=1.8)
     base = (
         output_dir
         / 'Fig21_System_Resource_Usage')
@@ -4759,12 +4792,17 @@ def main():
             'Raw tardiness time may be stored under a separate clearly '
             'unit-labelled field but is not used as penalty cost.'),
         'scheduler_convergence_semantics': (
-            'Fig20 uses ordered per-workflow or per-instance scheduler records '
-            'and plots cumulative running estimates. Final scheduler summaries '
-            'are retained in tables but are not used to fabricate trajectories.'),
+            'Fig20 uses ordered held-out batch-level scheduler records and plots '
+            'cumulative running estimates over 20 batches of 10 workflows each. '
+            'This is empirical running-average stabilization, not an optimization-'
+            'convergence proof. Final scheduler summaries are retained in tables '
+            'but are not used to fabricate trajectories.'),
         'system_resource_semantics': (
-            'Fig21 uses the training-window time.pkl, memory.pkl and comm.pkl '
-            'artifacts already recorded by train.py.'),
+            'Fig21 uses the measured training-window time.pkl and memory.pkl '
+            'artifacts already recorded by train.py and applies a five-window '
+            'moving average. The constant modeled communication-payload proxy is '
+            'excluded because it is not measured network traffic and has no '
+            'between-method variation.'),
         'capacity_stress_extension': {
             'enabled':
                 not bool(
